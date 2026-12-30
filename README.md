@@ -42,8 +42,9 @@ One 15 MB program with no background service and no open port.
 
 - **Search and browse** songs, videos, albums, artists, playlists, podcasts and episodes. Results come as you type.
 - **Playback** without gaps between tracks, with a queue, shuffle, repeat and 24/7 live streams.
-- **Song transitions** in Settings. Pick a fixed crossfade of 1–12 seconds or let AutoMix blend songs on the beat.
-  It shortens loud transitions and leaves strong endings alone. Off keeps gapless playback.
+- **Song transitions** in Settings. Pick a fixed crossfade of 1–12 seconds or let AutoMix blend songs on the beat,
+  for up to 5–12 seconds. It shortens loud transitions and leaves strong endings alone.
+  Off keeps gapless playback.
 - **Only the music:** songs show and play in place of their music videos. When YouTube Music has only the video, talking,
   scenes and silence in it are left out where people marked them. You can switch this off in Settings.
 - **Listen with friends**: start a room, send the link, and everybody hears the same song at the same moment, on Windows
@@ -410,17 +411,19 @@ powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 
 The Android app is built with `python scripts/android.py`; [CLAUDE.md](CLAUDE.md#run-and-verify) says what it needs.
 
-### Optional beat tracking on Windows x64
+### Optional beat and voice detection on Windows x64
 
 AutoMix runs without extra files. To try [Beat This! Small](https://github.com/CPJKU/beat_this)
-for beat and downbeat detection, run these commands from an x64 Visual Studio developer shell with Python 3.
+for beat and downbeat detection, and [Spleeter](https://github.com/deezer/spleeter) to keep two voices from
+singing over each other, run these commands from an x64 Visual Studio developer shell with Python 3.
 
 ```powershell
 cargo build --release --target-dir target/dist
 python scripts/beat-this.py
 ```
 
-The script downloads [the ONNX conversion](https://huggingface.co/nilsbc/beat-this-onnx)
+The script downloads the ONNX conversions of [Beat This!](https://huggingface.co/nilsbc/beat-this-onnx)
+and [Spleeter](https://huggingface.co/csukuangfj/sherpa-onnx-spleeter-2stems-fp16)
 and Microsoft's ONNX Runtime CPU files, checks their hashes, and prepares the models locally.
 Keep the resulting `beat-this` folder beside `target/dist/release/nadavoria.exe`.
 The regular installer does not include that folder.

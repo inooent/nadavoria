@@ -553,6 +553,8 @@ export component Slider inherits Rectangle {
     in property <bool> enabled: true;
     in property <bool> live;
     in property <float> step: 0.05;
+    // Where more than 0, it rests only at so many places after the first.
+    in property <int> stops;
     in property <color> ink: Theme.accent;
     // In pixel art somebody walks along it.
     in property <bool> walked;
@@ -581,7 +583,10 @@ export component Slider inherits Rectangle {
     accessible-action-decrement => { root.changed-to(max(0, root.value - root.step)); }
     touch := TouchArea {
         enabled: root.enabled;
-        function at() -> float { clamp((self.mouse-x - 6px) / (root.width - 12px), 0, 1) }
+        function at() -> float {
+            let at = clamp((self.mouse-x - 6px) / (root.width - 12px), 0, 1);
+            root.stops > 0 ? Math.round(at * root.stops) / root.stops : at
+        }
         pointer-event(e) => {
             if (e.button == PointerEventButton.left) {
                 if (e.kind == PointerEventKind.down) {

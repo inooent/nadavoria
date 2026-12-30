@@ -138,6 +138,7 @@ export global Prefs {
     in property <bool> endless;
     in property <int> transition;
     in property <int> seconds;
+    in property <int> longest;
     in property <bool> albums;
     in property <bool> even-volume;
     in property <bool> skip;
@@ -385,6 +386,7 @@ export global Backend {
     callback set-close-to-tray(bool);
     callback set-endless(bool);
     callback transition(int,int);
+    callback set-longest(int);
     callback set-gapless-albums(bool);
     callback set-even-volume(bool);
     callback set-skip(bool);

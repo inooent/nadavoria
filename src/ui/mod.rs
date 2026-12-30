@@ -846,6 +846,10 @@ impl Ui {
             });
             ui.apply_transitions();
         });
+        on!(on_set_longest, |ui, seconds| {
+            ui.change(|s| s.transitions.longest = seconds.clamp(5, 12) as u8);
+            ui.apply_transitions();
+        });
         on!(on_set_gapless_albums, |ui, on| {
             ui.change(|s| s.transitions.albums = on);
             ui.apply_transitions();
@@ -2149,6 +2153,7 @@ impl Ui {
             2
         });
         p.set_seconds(s.transitions.seconds.clamp(1, 12) as i32);
+        p.set_longest(s.transitions.longest.clamp(5, 12) as i32);
         p.set_albums(s.transitions.albums);
         p.set_even_volume(s.even_volume);
         p.set_skip(s.skip);

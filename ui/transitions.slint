@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { Backend, Prefs } from "state.slint";
-import { Button, Chip, Switch } from "controls.slint";
+import { Button, Chip, Slider } from "controls.slint";
 
 export component Transitions inherits VerticalLayout {
     spacing: 10px;
@@ -29,5 +29,21 @@ export component Transitions inherits VerticalLayout {
             font-size: Theme.text-size; color: Theme.text; vertical-alignment: center; accessible-role: text; }
         Button { text: "+"; accessible-label: "Longer fade"; enabled: Prefs.seconds < 12;
             height: 44px; clicked => { Backend.transition(1, Prefs.seconds + 1); } }
+    }
+    if Prefs.transition == 2: HorizontalLayout {
+        alignment: start;
+        spacing: 14px;
+        longest := Slider {
+            width: 160px;
+            height: 44px;
+            label: "Longest blend";
+            value: (Prefs.longest - 5) / 7;
+            value-text: Prefs.longest + " seconds";
+            step: 1 / 7;
+            stops: 7;
+            changed-to(v) => { Backend.set-longest(5 + Math.round(v * 7)); }
+        }
+        Text { text: "Up to " + (5 + Math.round((longest.holding ? longest.shown : longest.value) * 7)) + " seconds";
+            font-size: Theme.text-size; color: Theme.text; vertical-alignment: center; accessible-role: text; }
     }
 }

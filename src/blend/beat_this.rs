@@ -1,5 +1,5 @@
 //! Optional Windows worker. No decoded audio or predictions are saved.
-use super::{Beat, SURE, Sketch};
+use super::{Beat, SURE, Sketch, Voice};
 use crate::rate::Rate;
 use std::{
     io::{Read, Write},
@@ -15,6 +15,9 @@ use std::{
 const HZ: usize = 22050;
 const SAMPLES: usize = 12 * HZ;
 const FRAMES: usize = 12 * 50;
+/// How often the voice is told of in a clip, and the samples between.
+const VOICE: usize = 512;
+const HOP: usize = 512;
 static BUSY: Mutex<()> = Mutex::new(());
 
 pub(super) fn worker() -> Option<PathBuf> {
@@ -22,7 +25,7 @@ pub(super) fn worker() -> Option<PathBuf> {
         return None;
     }
     let dir = std::env::current_exe().ok()?.parent()?.join("beat-this");
-    ["beat-this.exe", "onnxruntime.dll", "logmel.ort", "beat_this_small0.ort"]
+    ["beat-this.exe", "onnxruntime.dll", "logmel.ort", "beat_this_small0.ort", "vocals.ort"]
         .iter()
         .all(|file| dir.join(file).is_file())
         .then(|| dir.join("beat-this.exe"))
@@ -101,10 +104,15 @@ pub(super) fn apply(
         return None;
     }
     result.ok()?.join().ok()?.ok()?;
-    let mut scores = [0u8; FRAMES * 4];
-    child.stdout.take()?.read_exact(&mut scores).ok()?;
+    let (mut scores, mut voices) = ([0u8; FRAMES * 4], [0u8; VOICE * 2]);
+    let mut output = child.stdout.take()?;
+    output.read_exact(&mut scores).ok()?;
+    output.read_exact(&mut voices).ok()?;
     end.grid = grid(&scores[..FRAMES * 2], left);
     start.grid = grid(&scores[FRAMES * 2..], right);
+    let sung = |v: &[u8], at| Voice { at, step: HOP as f64 / HZ as f64, sung: v.iter().map(|v| *v > 0).collect() };
+    end.voice = Some(sung(&voices[..VOICE], left));
+    start.voice = Some(sung(&voices[VOICE..], right));
     crate::log::line(&format!(
         "Beat This! {} ms, confident grids {}/2",
         started.elapsed().as_millis(),

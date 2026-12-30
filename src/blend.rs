@@ -50,9 +50,17 @@ struct Note {
     heard: (f32, f32),
 }
 
+/// When somebody sings, step by step from a time on.
+struct Voice {
+    at: f64,
+    step: f64,
+    sung: Vec<bool>,
+}
+
 /// How a piece of a song sounds, step by step.
 struct Sketch {
     grid: Option<(Beat, Option<Beat>)>,
+    voice: Option<Voice>,
     /// Samples in a step.
     size: f64,
     due: f64,
@@ -88,6 +96,7 @@ impl Sketch {
         };
         Sketch {
             grid: None,
+            voice: None,
             size,
             due: size,
             count: 0.0,
@@ -181,6 +190,14 @@ impl Sketch {
         let fades = calm[loud..].iter().step_by(10).is_sorted_by(|a, b| **b < **a * 1.2);
         let end = end as f64 * STEP;
         (loud as f64 * 0.1 + 0.9).max(end - if fades { FADES } else { QUIET }).min(end)
+    }
+
+    /// Whether somebody sings at that time, as far as is known.
+    fn sings(&self, t: f64) -> bool {
+        self.voice.as_ref().is_some_and(|v| {
+            let i = (t - v.at) / v.step;
+            i >= 0.0 && v.sung.get(i as usize).is_some_and(|s| *s)
+        })
     }
 
     /// The beat before it is over, and the one after it has begun, where they are clear.
@@ -329,12 +346,14 @@ pub struct Blend {
 pub struct Options {
     pub fixed: bool,
     pub seconds: u8,
+    /// How long both may be heard at most when songs blend by themselves, in seconds.
+    pub longest: u8,
     pub albums: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { fixed: false, seconds: 6, albums: true }
+        Self { fixed: false, seconds: 6, longest: 12, albums: true }
     }
 }
 
@@ -364,6 +383,9 @@ fn fixed((begin, end): (f64, f64), (into, until): (f64, f64), seconds: u8) -> Op
 
 /// Songs shorter than this are left as they are, in seconds: a blend would be most of them.
 const SHORT: f64 = 20.0;
+/// Two may sing at once for this long, in seconds, and both may be heard for no less than `LEAST` to avoid it.
+const VOICES: f64 = 1.0;
+const LEAST: f64 = 1.5;
 /// Beats that meet for less than this are hardly heard, in seconds.
 const SMOOTH: f64 = 4.0;
 
@@ -383,7 +405,8 @@ pub fn between(
         return Ok(None);
     }
     let (end, at, start, into) = listen(a, b, cancel)?;
-    let Some(how) = automatic(&end, at, &start) else { return Ok(None) };
+    let longest = f64::from(options.longest.clamp(5, 12));
+    let Some(how) = automatic(&end, at, &start, longest) else { return Ok(None) };
     Ok(Some(Blend { into: into + how.into, ..how }).filter(|b| b.long > 0.0))
 }
 
@@ -404,7 +427,8 @@ pub fn smooth(a: &Arc<TrackFile>, b: &Arc<TrackFile>, cancel: &Arc<AtomicBool>) 
 fn meets(end: &Sketch, at: f64, start: &Sketch) -> Option<bool> {
     let a = end.last_beat().filter(|_| !strong_end(end, Sketch::usual(&end.level)))?;
     let same = start.first_beat().is_some_and(|b| speed(a, b).is_some());
-    Some(same && automatic(end, at, start).is_some_and(|how| how.long >= SMOOTH))
+    // How long somebody wants it does not change which songs fit.
+    Some(same && automatic(end, at, start, f64::MAX).is_some_and(|how| how.long >= SMOOTH))
 }
 
 /// The end of one song, from which second on it is, and the start of the next with where that is.
@@ -456,13 +480,13 @@ fn strong_end(sketch: &Sketch, usual: f32) -> bool {
         .any(|(&v, &hit)| v > (usual * 1.6).max(peak * 1.12) && hit > 2.5)
 }
 
-fn automatic(end: &Sketch, at: f64, start: &Sketch) -> Option<Blend> {
+fn automatic(end: &Sketch, at: f64, start: &Sketch, longest: f64) -> Option<Blend> {
     let a = Sketch::usual(&end.level);
     let b = Sketch::usual(&start.level);
     if a < 1e-6 || b < 1e-6 || strong_end(end, a) {
         return None;
     }
-    let mut how = plan(end, at, start);
+    let mut how = plan(end, at, start, longest);
     if how.long <= 0. {
         return None;
     }
@@ -486,7 +510,7 @@ fn speed(a: Beat, b: Beat) -> Option<f64> {
 }
 
 /// `end` begins `at` seconds into the first song and goes to its end; `start` is the beginning of the next.
-fn plan(end: &Sketch, at: f64, start: &Sketch) -> Blend {
+fn plan(end: &Sketch, at: f64, start: &Sketch, longest: f64) -> Blend {
     let (over, into) = (end.over(), start.begun());
     let long = PLAIN.min(over);
     let plain = Blend { out: at + over - long, into, long, turn: long, speed: 1.0 };
@@ -504,7 +528,7 @@ fn plan(end: &Sketch, at: f64, start: &Sketch) -> Blend {
             let short = long.min(2.);
             return Blend { out: at + over - short, long: short, turn: short, ..plain };
         }
-        return plain;
+        return apart(end, at, start, plain, 1.0, longest);
     };
     let same = speed(a, b);
     let speed = same.unwrap_or(1.0);
@@ -522,7 +546,7 @@ fn plan(end: &Sketch, at: f64, start: &Sketch) -> Blend {
     let bars = end.bar(a, a0, a1);
     let out = bars.before(over - long) - (next.after(into - b.period / 4.0) - into).max(0.0) / speed;
     if out < 0.0 {
-        return plain;
+        return apart(end, at, start, plain, 1.0, longest);
     }
     let mut mix = Blend { out, into, long, turn, speed };
     if !quiet && same.is_some() {
@@ -544,6 +568,22 @@ fn plan(end: &Sketch, at: f64, start: &Sketch) -> Blend {
         }
     }
     mix.out += at;
+    apart(end, at, start, mix, if same.is_some() { bars.period } else { a.period }, longest)
+}
+
+/// The next one comes in later, by whole steps, for as long as both would sing or be heard for longer than `longest`.
+fn apart(end: &Sketch, at: f64, start: &Sketch, mut mix: Blend, step: f64, longest: f64) -> Blend {
+    // Where one of them is hardly heard, it does not matter.
+    let both = |m: &Blend| {
+        let (from, to) = (m.turn * 0.2, m.long - m.turn * 0.2);
+        let times = (0..).map(|i| from + i as f64 * 0.1).take_while(|t| *t < to);
+        times.filter(|t| end.sings(m.out - at + t) && start.sings(m.into + t * m.speed)).count() as f64 * 0.1
+    };
+    while mix.long - step >= LEAST && (mix.long > longest || both(&mix) > VOICES) {
+        mix.out += step;
+        mix.long -= step;
+        mix.turn = mix.turn.min(mix.long);
+    }
     mix
 }
 
@@ -568,6 +608,10 @@ fn overlap(end: &Sketch, start: &Sketch, mix: Blend, levels: (f32, f32)) -> f32 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn plan(end: &Sketch, at: f64, start: &Sketch) -> Blend {
+        super::plan(end, at, start, f64::MAX)
+    }
 
     const RATE: u32 = 48000;
 
@@ -637,7 +681,7 @@ mod tests {
         a.hits = vec![0.; 2400];
         a.level[2380] = 0.9;
         a.hits[2380] = 4.;
-        assert!(automatic(&a, 0., &a).is_none());
+        assert!(automatic(&a, 0., &a, f64::MAX).is_none());
     }
 
     #[test]
@@ -667,6 +711,41 @@ mod tests {
         // A chord alone.
         assert_eq!(meets(&drums(100.0, -9.0, 0.0, 30.0, 30.0), 100.0, &end), None);
         assert_eq!(meets(&end, 100.0, &drums(100.0, -9.0, 0.0, 30.0, 30.0)), Some(false));
+    }
+
+    #[test]
+    fn two_voices_are_kept_apart_on_the_bar() {
+        let voice = |at: f64, from: f64, to: f64| {
+            let sung = (0..120).map(|i| (from..to).contains(&(at + i as f64 * 0.1))).collect();
+            Some(Voice { at, step: 0.1, sung })
+        };
+        let (mut end, mut start) = (drums(0.5, 0.0, 0.0, 40.0, 45.0), drums(0.5, 0.0, 0.0, 24.0, 24.0));
+        let free = plan(&end, 100.0, &start);
+        // Only one of them sings.
+        end.voice = voice(28.0, 28.0, 40.0);
+        start.voice = voice(0.0, 20.0, 24.0);
+        assert_eq!(plan(&end, 100.0, &start), free);
+        // The first sings until four seconds before its end, the next from its first second on.
+        end.voice = voice(28.0, 28.0, 36.0);
+        start.voice = voice(0.0, 1.0, 12.0);
+        let mix = plan(&end, 100.0, &start);
+        assert!(mix.long < free.long && mix.long >= LEAST, "{free:?} {mix:?}");
+        assert!((mix.out + mix.long - free.out - free.long).abs() < 1e-6, "{free:?} {mix:?}");
+        let bars = (mix.out - free.out) / 2.0;
+        assert!((bars - bars.round()).abs() < 0.03, "{free:?} {mix:?}");
+        // No longer than somebody wants it, and still by whole bars.
+        (end.voice, start.voice) = (None, None);
+        let short = super::plan(&end, 100.0, &start, 5.0);
+        assert!(short.long <= 5.0 && short.long > 2.5, "{short:?}");
+        let bars = (short.out - free.out) / 2.0;
+        assert!((bars - bars.round()).abs() < 0.03, "{free:?} {short:?}");
+        // Without a beat too.
+        let (mut end, mut start) = (drums(9.0, 5.0, 0.0, 40.0, 45.0), drums(9.0, 5.0, 0.0, 24.0, 24.0));
+        let free = plan(&end, 0.0, &start);
+        (end.voice, start.voice) = (voice(28.0, 28.0, 40.0), voice(0.0, 0.0, 12.0));
+        assert!(plan(&end, 0.0, &start).long < free.long);
+        (end.voice, start.voice) = (None, None);
+        assert!(super::plan(&end, 0.0, &start, 5.0).long <= 5.0);
     }
 
     #[test]
