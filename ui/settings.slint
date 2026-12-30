@@ -1,3 +1,4 @@
+import { Transitions } from "transitions.slint";
 import { Equalizer, Presets } from "equalizer.slint";
 import { AboutSlint } from "std-widgets.slint";
 import { Theme } from "theme.slint";
@@ -458,12 +459,7 @@ export component SettingsView inherits Scroll {
                 on: Prefs.endless;
                 clicked => { Backend.set-endless(!Prefs.endless); }
             }
-            Switch {
-                text: "Blend songs";
-                note: "Each song flows into the next, on the beat when their tempos match.";
-                on: Prefs.blend;
-                clicked => { Backend.set-blend(!Prefs.blend); }
-            }
+            Transitions { }
             Switch {
                 text: "Even volume";
                 note: "Loud songs play quieter, so you need not reach for the volume.";

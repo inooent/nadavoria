@@ -146,7 +146,7 @@ struct Inner {
     numbers: u64,
     generation: u64,
     upcoming: Option<Upcoming>,
-    blend: bool,
+    blend: Option<blend::Options>,
     skip: bool,
     failures: u32,
     /// Seconds of the current play that were heard, seeks left out.
@@ -238,7 +238,7 @@ impl Player {
                 numbers: 0,
                 generation: 0,
                 upcoming: None,
-                blend: false,
+                blend: None,
                 skip: false,
                 failures: 0,
                 heard: 0.0,
@@ -270,7 +270,7 @@ impl Player {
     }
 
     /// Whether songs go over into each other, from the next one on.
-    pub fn set_blend(&self, on: bool) {
+    pub fn set_blend(&self, on: Option<blend::Options>) {
         let mut i = self.lock();
         if i.blend != on {
             // It is prepared anew.
@@ -823,7 +823,10 @@ impl Player {
             i.upcoming = Some(Upcoming { generation, id, resolving: false, fetching: false, off: Off::default() });
         }
         let guest = i.guest().is_some();
-        let before = i.queue.current().filter(|_| i.blend && !guest).cloned();
+        let before = i
+            .blend
+            .filter(|_| !guest && !i.live && i.queue.repeat != Repeat::One)
+            .and_then(|options| i.queue.current().filter(|t| options.allows(t, &next)).cloned().map(|t| (t, options)));
         let (Some(u), Some(me)) = (&mut i.upcoming, self.me.upgrade()) else { return };
         let (generation, off) = (u.generation, u.off.0.clone());
         if fetch && !u.fetching {
@@ -839,9 +842,9 @@ impl Player {
                         }
                     }
                     drop(i);
-                    let Some(before) = before else { return };
+                    let Some((before, options)) = before.filter(|_| !off.load(Relaxed)) else { return };
                     // Without one, the songs follow each other without a gap.
-                    let how = me.file(&before).and_then(|b| blend::between(&b, &file, &off));
+                    let how = me.file(&before).and_then(|b| blend::between(&b, &file, &off, options));
                     let i = me.lock();
                     match how {
                         _ if !waits(&i) => {}

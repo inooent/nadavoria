@@ -303,13 +303,62 @@ pub struct Blend {
     pub speed: f64,
 }
 
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Options {
+    pub fixed: bool,
+    pub seconds: u8,
+    pub albums: bool,
+    pub transients: bool,
+    pub tempo: bool,
+    pub intro: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self { fixed: false, seconds: 6, albums: true, transients: true, tempo: true, intro: true }
+    }
+}
+
+impl Options {
+    pub fn allows(self, a: &crate::model::Track, b: &crate::model::Track) -> bool {
+        if a.video_id == b.video_id {
+            return false;
+        }
+        if self.fixed || !self.albums {
+            return true;
+        }
+        match (&a.album_id, &b.album_id) {
+            (Some(x), Some(y)) if !x.is_empty() && !y.is_empty() => x != y,
+            _ => a.album.is_empty() || a.album != b.album || a.artist != b.artist,
+        }
+    }
+}
+
+fn fixed((begin, end): (f64, f64), (into, until): (f64, f64), seconds: u8) -> Option<Blend> {
+    let length = (end - begin).min(until - into);
+    if length < SHORT {
+        return None;
+    }
+    let long = f64::from(seconds.clamp(1, 12)).min(length / 2.);
+    Some(Blend { out: end - long, into, long, turn: long, speed: 1. })
+}
+
 /// Songs shorter than this are left as they are, in seconds: a blend would be most of them.
 const SHORT: f64 = 20.0;
 
 /// How `a` goes over into `b`. It waits for both to be there, and reads a part of each.
-pub fn between(a: &Arc<TrackFile>, b: &Arc<TrackFile>, cancel: &Arc<AtomicBool>) -> Result<Option<Blend>> {
+pub fn between(
+    a: &Arc<TrackFile>,
+    b: &Arc<TrackFile>,
+    cancel: &Arc<AtomicBool>,
+    options: Options,
+) -> Result<Option<Blend>> {
     // What is not music before and after them does not count.
     let ((begin, end), (into, until)) = (a.music(), b.music());
+    if options.fixed {
+        return Ok(fixed((begin, end), (into, until), options.seconds));
+    }
     if (end - begin).min(until - into) < SHORT {
         return Ok(None);
     }
@@ -318,6 +367,9 @@ pub fn between(a: &Arc<TrackFile>, b: &Arc<TrackFile>, cancel: &Arc<AtomicBool>)
         let at = if from > 0.0 { d.seek(Duration::from_secs_f64(from))?.as_secs_f64() } else { 0.0 };
         let (mut s, mut buf) = (Sketch::new(d.rate()), vec![]);
         while (s.level.len() as f64) < (to - at) / STEP && d.next(&mut buf)? {
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
             s.add(&buf);
         }
         f.failure().map_or(Ok((s, at)), |why| Err(Error::Refused(why)))
@@ -327,23 +379,70 @@ pub fn between(a: &Arc<TrackFile>, b: &Arc<TrackFile>, cancel: &Arc<AtomicBool>)
     // A little more than there should be, in case its length is not told right.
     let more = if end * 1e3 < a.duration_ms() as f64 { 0.0 } else { END * 0.2 };
     let (end, at) = look(a, end - END, end + more)?;
-    let how = blend(&end, at, &start);
+    let Some(how) = automatic(&end, at, &start, options) else { return Ok(None) };
     Ok(Some(Blend { into: into + how.into, ..how }).filter(|b| b.long > 0.0))
 }
 
-/// `end` begins `at` seconds into the first song and goes to its end; `start` is the beginning of the next.
+// Compare a final hit with the surrounding music, not the silence after it.
+fn strong_end(sketch: &Sketch, usual: f32) -> bool {
+    let end = sketch.level.iter().rposition(|v| *v > usual * 0.08).map_or(0, |i| i + 1);
+    let from = end.saturating_sub(45);
+    sketch.level[from..end].iter().zip(&sketch.hits[from..end]).any(|(&v, &hit)| v > usual * 1.6 && hit > 2.5)
+}
+
+fn automatic(end: &Sketch, at: f64, start: &Sketch, options: Options) -> Option<Blend> {
+    let a = Sketch::usual(&end.level);
+    let b = Sketch::usual(&start.level);
+    if a < 1e-6 || b < 1e-6 || (options.transients && strong_end(end, a)) {
+        return None;
+    }
+    let mut how = plan(end, at, start, options.tempo);
+    if how.long <= 0. {
+        return None;
+    }
+    if options.intro && how.into > 0. {
+        // Start earlier by the same amount to keep the beats aligned.
+        let lead = how.into / how.speed;
+        if how.out < at + lead || lead > 3. {
+            return None;
+        }
+        how.into = 0.;
+        how.out -= lead;
+        how.long += lead;
+    }
+    Some(how)
+}
+
+#[cfg(test)]
 fn blend(end: &Sketch, at: f64, start: &Sketch) -> Blend {
+    plan(end, at, start, true)
+}
+
+/// `end` begins `at` seconds into the first song and goes to its end; `start` is the beginning of the next.
+fn plan(end: &Sketch, at: f64, start: &Sketch, tempo: bool) -> Blend {
     let (over, into) = (end.over(), start.begun());
     let long = PLAIN.min(over);
     let plain = Blend { out: at + over - long, into, long, turn: long, speed: 1.0 };
     let sure = |b: &Beat| b.sure >= SURE;
     let ((a0, a1), (b0, b1)) = (((over - NEAR).max(0.0), over), (into, into + NEAR));
     let (Some(a), Some(b)) = (end.beat(a0, a1).filter(sure), start.beat(b0, b1).filter(sure)) else {
+        let energy = |s: &Sketch, first: usize, last: usize| {
+            let slice = &s.level[first.min(s.level.len())..last.min(s.level.len())];
+            slice.iter().sum::<f32>() / slice.len().max(1) as f32
+        };
+        let tail = (over / STEP) as usize;
+        let head = (into / STEP) as usize;
+        if energy(end, tail.saturating_sub(100), tail) > Sketch::usual(&end.level) * 0.75
+            && energy(start, head, head + 100) > Sketch::usual(&start.level) * 0.75
+        {
+            let short = long.min(2.);
+            return Blend { out: at + over - short, long: short, turn: short, ..plain };
+        }
         return plain;
     };
     // Every second beat of a fast song meets every beat of a slow one.
     let speeds = [1.0, 2.0, 0.5].map(|n| b.period * n / a.period);
-    let same = speeds.into_iter().find(|s| (s - 1.0).abs() <= STRETCH);
+    let same = speeds.into_iter().find(|s| tempo && (s - 1.0).abs() <= STRETCH);
     let speed = same.unwrap_or(1.0);
     let turn = match same {
         None => (HAND_OVER / (a.period * 4.0)).ceil() * 4.0,
@@ -411,11 +510,44 @@ mod tests {
     }
 
     #[test]
+    fn fixed_fades_keep_speed_and_respect_short_tracks() {
+        let m = fixed((0., 90.), (2., 80.), 6).unwrap();
+        assert_eq!((m.out, m.into, m.long, m.turn, m.speed), (84., 2., 6., 6., 1.));
+        assert!(fixed((0., 12.), (0., 90.), 8).is_none());
+        assert_eq!(fixed((0., 25.), (0., 50.), 255).unwrap().long, 12.);
+    }
+
+    #[test]
+    fn old_blend_settings_choose_automatic_and_protect_albums() {
+        use crate::{model::Track, store::Settings};
+        let s: Settings = serde_json::from_str(r#"{"blend":true}"#).unwrap();
+        assert!(s.blend && !s.transitions.fixed);
+        let a = Track { album_id: Some("album".into()), video_id: "a".into(), ..Default::default() };
+        let b = Track { video_id: "b".into(), ..a.clone() };
+        assert!(!s.transitions.allows(&a, &b));
+        assert!(Options { albums: false, ..s.transitions }.allows(&a, &b));
+    }
+
+    #[test]
+    fn a_strong_last_hit_keeps_its_ending() {
+        let mut a = Sketch::new(RATE);
+        a.level = vec![0.25; 2400];
+        a.hits = vec![0.; 2400];
+        a.level[2380] = 0.9;
+        a.hits[2380] = 4.;
+        assert!(automatic(&a, 0., &a, Options::default()).is_none());
+        assert_eq!(automatic(&a, 0., &a, Options { transients: false, ..Default::default() }).unwrap().long, 2.);
+    }
+
+    #[test]
     fn the_beats_of_both_meet() {
         // 120 a minute, over at 27 s of the 30; the next has 122, after 1.2 s of silence.
         let (a, b) = (60.0 / 120.0, 60.0 / 122.0);
         let end = drums(a, 0.13, 0.0, 27.0, 30.0);
         let start = drums(b, 1.5, 1.2, 30.0, 30.0);
+        let auto =
+            automatic(&end, 170., &start, Options { tempo: false, transients: false, ..Default::default() }).unwrap();
+        assert_eq!((auto.into, auto.speed), (0., 1.));
         let m = blend(&end, 170.0, &start);
         assert!((m.into - 1.2).abs() < 0.02, "{m:?}");
         assert!((m.long - 16.0 * a).abs() < 0.01, "{m:?}");

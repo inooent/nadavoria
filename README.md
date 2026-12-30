@@ -42,6 +42,8 @@ One 15 MB program with no background service and no open port.
 
 - **Search and browse** songs, videos, albums, artists, playlists, podcasts and episodes. Results come as you type.
 - **Playback** without gaps between tracks, with a queue, shuffle, repeat and 24/7 live streams.
+- **Song transitions** in Settings. Pick a fixed crossfade of 1–12 seconds or let AutoMix match beats,
+  shorten loud transitions and leave strong endings alone. Off keeps gapless playback.
 - **Only the music:** songs show and play in place of their music videos. When YouTube Music has only the video, talking,
   scenes and silence in it are left out where people marked them. You can switch this off in Settings.
 - **Listen with friends**: start a room, send the link, and everybody hears the same song at the same moment, on Windows

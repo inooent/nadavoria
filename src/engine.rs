@@ -777,7 +777,9 @@ impl Desk {
                         *x = *l;
                     }
                 }
-                a[side] = low[0] * low_away + low[1] * low_into + (a[side] - low[0]) * away + (b[side] - low[1]) * into;
+                a[side] =
+                    (low[0] * low_away + low[1] * low_into + (a[side] - low[0]) * away + (b[side] - low[1]) * into)
+                        .clamp(-1., 1.);
             }
         }
     }

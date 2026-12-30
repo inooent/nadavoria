@@ -55,7 +55,7 @@ pub fn start(paths: Paths) -> Result<()> {
         read_json(&paths.state()),
         Box::new(ui::player_changed),
     );
-    player.set_blend(settings.blend);
+    player.set_blend(settings.blend.then_some(settings.transitions));
     player.set_even_volume(settings.even_volume);
     player.set_skip(settings.skip);
     player.set_equalizer(settings.equalizer);
