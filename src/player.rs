@@ -830,7 +830,8 @@ impl Player {
         generation: u64,
         off: &Arc<AtomicBool>,
     ) -> Option<(Track, Arc<TrackFile>)> {
-        const TRIED: usize = 5;
+        /// YouTube refuses who asks for many songs in a short time, and then nothing plays.
+        const TRIED: usize = 3;
         /// Seconds of `before` that must be left, so that the next song is ready in any case.
         const TIME: f64 = 45.0;
         if options.fixed || self.resolver.quality() == Quality::DataSaver {
@@ -867,7 +868,7 @@ impl Player {
                 Err(Error::Cancelled) => return None,
                 Err(e) => {
                     log::line(&format!("{}: not listened to: {e}", song.video_id));
-                    continue;
+                    return None;
                 }
             };
             let mut i = self.lock();

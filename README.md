@@ -62,7 +62,7 @@ One 15 MB program with no background service and no open port.
 - **Even volume:** loud songs are turned down, so that you need not reach for the volume. Quiet ones stay as they were
   recorded. You can switch this off in Settings.
 - **Endless play and radio:** when your queue ends, similar songs follow. With AutoMix, Nadavoria listens to the start of
-  up to five of them and moves the first one with a matching beat to the front, unless you save data. **Start radio** in a song's menu plays songs
+  up to three of them and moves the first one with a matching beat to the front, unless you save data. **Start radio** in a song's menu plays songs
   like it. You can switch endless play off in Settings.
 - **Likes and playlists:** press the heart of a song, or the plus in the player to put it in a playlist. Each song's menu does
   the same. This needs a sign-in.
