@@ -344,11 +344,14 @@ privacy policies of their own: [Google and YouTube](https://policies.google.com/
 [Discord](https://discord.com/privacy) and
 [GitHub](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
 
-**Signing in** opens Google's own page in a separate WebView2 window, so Nadavoria does not see your password. It keeps
-the resulting cookies as plain text in `session.json`.
+**Signing in to YouTube on Windows** opens Google's page in WebView2. Nadavoria keeps the browser profile in
+`sign-in` and protects newly saved cookies in `session.json` with Windows DPAPI. If YouTube rejects a read,
+Nadavoria can reopen YouTube Music in the background and retry once after checking the account handle.
+Signing out clears both the session and the browser profile. Older sessions and manually pasted cookies
+need one sign-in through the window to enable automatic refresh.
 
 > [!WARNING]
-> Anyone who has your `session.json` has access to your account. Do not share it.
+> Keep the browser profile and `session.json` private. Older session files may contain plain-text cookies.
 
 **Signing in to Spotify** opens Spotify's own page in such a window, too. When the page reaches Spotify signed in, the
 `sp_dc` cookie is kept sealed for your Windows account in `spotify\session.dpapi`, inside the browser's folder; the

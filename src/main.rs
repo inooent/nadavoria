@@ -121,8 +121,8 @@ fn main() {
         attach_console();
         std::process::exit(if check_themes(&args[1..]) { 0 } else { 1 });
     }
-    if args.first().map(String::as_str) == Some("--sign-in") {
-        std::process::exit(if signin::window().is_ok() { 0 } else { 1 });
+    if let Some(flag @ ("--sign-in" | "--refresh-youtube")) = args.first().map(String::as_str) {
+        std::process::exit(if signin::window(flag == "--refresh-youtube").is_ok() { 0 } else { 1 });
     }
     if args.first().map(String::as_str) == Some("--spotify-sign-in") {
         std::process::exit(if os::spotify_window().is_ok() { 0 } else { 1 });

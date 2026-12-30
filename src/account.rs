@@ -16,6 +16,7 @@ use crate::{
     innertube::{InnerTube, WEB_AGENT, web_remix_version},
     model::Card,
     net::host,
+    os::{self, Site},
     parse::{self, logged_in, text},
     store::{read_json, write_json},
 };
@@ -34,6 +35,7 @@ struct Session {
     handle: String,
     auth_user: u32,
     saved_at: u64,
+    browser: bool,
 }
 
 #[derive(Clone, Default, PartialEq, Debug)]
@@ -62,13 +64,36 @@ pub struct Status {
 pub struct Account {
     yt: Arc<InnerTube>,
     file: PathBuf,
+    data: PathBuf,
     session: Mutex<Session>,
+    changes: Mutex<Option<std::time::Instant>>,
+    #[cfg(windows)]
+    refresh: fn(&std::path::Path) -> Result<String>,
 }
 
 impl Signer for Account {
     fn headers(&self) -> Vec<(&'static str, String)> {
         let s = self.session.lock().unwrap();
         signed_headers(&s, self.yt.now())
+    }
+
+    #[cfg(windows)]
+    fn read(&self, yt: &InnerTube, endpoint: &str, body: Value) -> Result<Value> {
+        let old = self.session.lock().unwrap().clone();
+        let request = |s: &Session| call(yt, signed_headers(s, yt.now()), endpoint, body.clone());
+        let first = request(&old);
+        let rejected = match &first {
+            Err(Error::Http(401 | 403)) => true,
+            Ok(v) => logged_in(v) == Some(false),
+            _ => false,
+        };
+        if old.browser
+            && rejected
+            && let Some(fresh) = self.recover(&old)
+        {
+            return request(&fresh);
+        }
+        first
     }
 }
 
@@ -145,9 +170,26 @@ fn nonce() -> String {
 }
 
 impl Account {
-    pub fn open(yt: Arc<InnerTube>, file: PathBuf) -> Account {
-        let session = Mutex::new(read_json(&file));
-        Account { yt, file, session }
+    pub fn open(yt: Arc<InnerTube>, file: PathBuf, data: PathBuf) -> Account {
+        let stored: Value = read_json(&file);
+        #[cfg(windows)]
+        let stored = match stored.get("dpapi") {
+            Some(bytes) => serde_json::from_value::<Vec<u8>>(bytes.clone())
+                .ok()
+                .and_then(|b| os::unseal(&b).ok())
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default(),
+            None => stored,
+        };
+        Account {
+            yt,
+            file,
+            data,
+            session: Mutex::new(serde_json::from_value(stored).unwrap_or_default()),
+            changes: Mutex::default(),
+            #[cfg(windows)]
+            refresh: |data| crate::signin::ask(data, true),
+        }
     }
 
     pub fn signed_in(&self) -> bool {
@@ -182,14 +224,65 @@ impl Account {
         s.handle = p.handle.clone();
         s.auth_user = p.index;
         s.saved_at = self.yt.now();
-        write_json(&self.file, &s)?;
+        #[cfg(windows)]
+        let stored = json!({"dpapi": os::seal(&serde_json::to_vec(&s).map_err(std::io::Error::other)?)?});
+        #[cfg(not(windows))]
+        let stored = &s;
+        write_json(&self.file, &stored)?;
         *self.session.lock().unwrap() = s;
         Ok(())
     }
 
-    /// Takes pasted cookies once YouTube accepted them; until then the old session stays.
+    #[cfg(windows)]
+    fn recover(&self, old: &Session) -> Option<Session> {
+        let mut last = self.changes.lock().unwrap();
+        let current = self.signed().ok()?;
+        if !current.browser
+            || current.auth_user != old.auth_user
+            || current.handle.is_empty()
+            || current.handle != old.handle
+        {
+            return None;
+        }
+        if current.cookies != old.cookies {
+            return Some(current);
+        }
+        if last.is_some_and(|t| t.elapsed().as_secs() < 300) {
+            return None;
+        }
+        *last = Some(std::time::Instant::now());
+        let cookies = parse_cookies(&(self.refresh)(&self.data).ok()?);
+        if !can_sign(&cookies) || cookies == old.cookies {
+            return None;
+        }
+        let fresh = Session { cookies, ..current };
+        let profile = self.who(&fresh).ok()?;
+        if profile.handle != old.handle {
+            return None;
+        }
+        self.keep(fresh, &profile).ok()?;
+        self.signed().ok()
+    }
+
+    pub fn sign_in_window(&self) -> Result<()> {
+        let mut last = self.changes.lock().unwrap();
+        let result = os::sign_in(Site::YouTube, &self.data).and_then(|line| self.accept(&line, cfg!(windows)));
+        #[cfg(windows)]
+        if result.is_err() && !self.session.lock().unwrap().browser {
+            os::forget(Site::YouTube, &self.data);
+        }
+        result?;
+        *last = None;
+        Ok(())
+    }
+
     pub fn sign_in(&self, pasted: &str) -> Result<Profile> {
-        let s = Session { cookies: parse_cookies(pasted), ..Session::default() };
+        let _guard = self.changes.lock().unwrap();
+        self.accept(pasted, false)
+    }
+
+    fn accept(&self, pasted: &str, browser: bool) -> Result<Profile> {
+        let s = Session { cookies: parse_cookies(pasted), browser, ..Session::default() };
         if !can_sign(&s.cookies) {
             return Err(Error::Refused(
                 "No SAPISID cookie found. Paste the full Cookie value copied from a signed-in music.youtube.com tab."
@@ -202,8 +295,12 @@ impl Account {
     }
 
     pub fn sign_out(&self) -> Result<()> {
+        let _guard = self.changes.lock().unwrap();
         write_json(&self.file, &Session::default())?;
         *self.session.lock().unwrap() = Session::default();
+        if !os::forget(Site::YouTube, &self.data) {
+            return Err(Error::Refused("Signed out, but the YouTube browser profile could not be deleted.".into()));
+        }
         Ok(())
     }
 
@@ -227,6 +324,7 @@ impl Account {
     }
 
     pub fn switch(&self, index: u32) -> Result<Profile> {
+        let _guard = self.changes.lock().unwrap();
         let s = Session { auth_user: index, ..self.signed()? };
         let p = self.who(&s)?;
         self.keep(s, &p)?;
@@ -235,7 +333,7 @@ impl Account {
 
     fn history(&self) -> Result<Value> {
         self.signed()?;
-        call(&self.yt, self.headers(), "browse", json!({"browseId": "FEmusic_history"}))
+        self.read(&self.yt, "browse", json!({"browseId": "FEmusic_history"}))
     }
 
     pub fn status(&self) -> Result<Status> {
@@ -252,7 +350,11 @@ impl Account {
     /// Asks for something that only an account may.
     fn ask(&self, endpoint: &str, body: Value) -> Result<Value> {
         self.signed()?;
-        match call(&self.yt, self.headers(), endpoint, body) {
+        let result = match endpoint {
+            "next" | "playlist/get_add_to_playlist" => self.read(&self.yt, endpoint, body),
+            _ => call(&self.yt, self.headers(), endpoint, body),
+        };
+        match result {
             Err(Error::Http(401 | 403)) => Err(Error::SessionRejected),
             // An old session is answered as a stranger instead of refused.
             Ok(v) if logged_in(&v) == Some(false) => Err(Error::SessionRejected),
@@ -366,7 +468,7 @@ mod tests {
 
     fn account(s: &TestServer, dir: &tempfile::TempDir) -> Account {
         let yt = InnerTube::new(Http::new(None).unwrap(), Origins::all(&s.base));
-        Account::open(Arc::new(yt), dir.path().join("session.json"))
+        Account::open(Arc::new(yt), dir.path().join("session.json"), dir.path().into())
     }
     fn accepts(who: &'static str) -> impl Fn(&Req) -> Resp {
         move |r| {
@@ -425,7 +527,83 @@ mod tests {
         a.sign_in("SAPISID=good").unwrap();
         assert!(matches!(a.sign_in("SAPISID=stale"), Err(Error::SessionRejected)));
         assert!(a.headers().iter().any(|(_, v)| v.contains("SAPISID=good")));
-        assert!(std::fs::read_to_string(d.path().join("session.json")).unwrap().contains("good"));
+        assert!(account(&s, &d).headers().iter().any(|(_, v)| v.contains("SAPISID=good")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rejected_reads_share_a_refresh_and_reopen_with_the_new_cookie() {
+        let s = TestServer::start(|r| {
+            if r.path.contains("/account_menu") {
+                Resp::json(&fixture("account-menu-premium", ""))
+            } else if r.headers["cookie"] == "SAPISID=fresh" {
+                Resp::json(&json!({}))
+            } else {
+                Resp::new(401, "")
+            }
+        });
+        let d = tempfile::tempdir().unwrap();
+        let a = account(&s, &d);
+        a.accept("SAPISID=old", true).unwrap();
+        a.switch(1).unwrap();
+        assert!(!std::fs::read_to_string(&a.file).unwrap().contains("SAPISID"));
+        let mut a = account(&s, &d);
+        a.refresh = |_| Ok("SAPISID=fresh".into());
+        let a = Arc::new(a);
+        let catalog = crate::catalog::Catalog::new(a.yt.clone(), a.clone());
+        std::thread::scope(|scope| {
+            scope.spawn(|| assert!(a.status().unwrap().session_valid));
+            scope.spawn(|| catalog.library(crate::catalog::LibraryList::Playlists).unwrap());
+        });
+        assert_eq!(s.count("/account_menu"), 3);
+        let again = account(&s, &d);
+        assert_eq!(again.profile().unwrap().index, 1);
+        assert!(again.status().unwrap().session_valid);
+        let folder = d.path().join(crate::signin::FOLDER);
+        std::fs::create_dir(&folder).unwrap();
+        again.sign_out().unwrap();
+        assert!(!folder.exists() && !account(&s, &d).signed_in());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pasted_and_legacy_sessions_never_import_a_browser_account() {
+        let s = TestServer::start(|r| if r.path.contains("/browse") { Resp::new(403, "") } else { accepts("good")(r) });
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("session.json");
+        write_json(&file, &json!({"cookies":{"SAPISID":"good"},"handle":"@testaccount"})).unwrap();
+        let mut a = account(&s, &d);
+        a.refresh = |_| panic!("unexpected browser refresh");
+        assert!(!a.status().unwrap().session_valid);
+        a.sign_in("SAPISID=good").unwrap();
+        assert!(!a.status().unwrap().session_valid);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_different_browser_account_cannot_replace_the_saved_one() {
+        let s = TestServer::start(|r| {
+            if r.path.contains("/account_menu") {
+                let mut who = fixture("account-menu-premium", "");
+                if r.headers["cookie"] == "SAPISID=other" {
+                    who["actions"][0]["openPopupAction"]["popup"]["multiPageMenuRenderer"]["header"]["activeAccountHeaderRenderer"]
+                        ["channelHandle"] = json!({"simpleText":"@other"});
+                }
+                Resp::json(&who)
+            } else {
+                Resp::json(
+                    &json!({"responseContext":{"serviceTrackingParams":[{"params":[{"key":"logged_in","value":"0"}]}]}}),
+                )
+            }
+        });
+        let d = tempfile::tempdir().unwrap();
+        let mut a = account(&s, &d);
+        a.accept("SAPISID=old", true).unwrap();
+        a.refresh = |_| Ok("SAPISID=other".into());
+        assert!(!a.status().unwrap().session_valid);
+        assert!(!a.status().unwrap().session_valid);
+        assert_eq!(s.count("/account_menu"), 2);
+        assert_eq!(account(&s, &d).signed().unwrap().cookies["SAPISID"], "old");
     }
 
     #[test]

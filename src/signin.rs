@@ -1,5 +1,5 @@
 //! Signing in on Google's own page, in a window of its own (`browser`). The cookies come back through a
-//! pipe, and what the browser stored is deleted.
+//! pipe. The browser profile stays until sign-out.
 
 use std::{
     io::{Read, Write},
@@ -14,6 +14,7 @@ use crate::{
     catalog::MUSIC,
     error::{Error, Result},
     net::usable_proxy,
+    os,
     store::{Paths, Settings, read_json},
 };
 
@@ -22,19 +23,24 @@ const START: &str = "https://accounts.google.com/ServiceLogin?service=youtube&co
 pub(crate) const FOLDER: &str = "sign-in";
 
 /// Opens the window and waits for it. The cookies of the account, or `Cancelled` when the user closed it.
-pub fn ask(data: &Path) -> Result<String> {
+pub fn ask(data: &Path, refresh: bool) -> Result<String> {
+    if refresh && !data.join(FOLDER).is_dir() {
+        return Err(Error::SessionRejected);
+    }
     let shut = || Error::Refused("The sign-in window did not open. You can still sign in with a cookie.".into());
-    let mut child = browser::child("--sign-in")?;
+    let mut child = browser::child(if refresh { "--refresh-youtube" } else { "--sign-in" })?;
     // It closes itself once this end is gone.
     let _leash = child.stdin.take();
-    let mut cookies = String::new();
-    child.stdout.take().ok_or_else(shut)?.read_to_string(&mut cookies)?;
+    let mut sealed = Vec::new();
+    child.stdout.take().ok_or_else(shut)?.read_to_end(&mut sealed)?;
     let ended = child.wait()?;
-    browser::forget(&data.join(FOLDER));
     if !ended.success() {
         return Err(shut());
     }
-    if cookies.is_empty() { Err(Error::Cancelled) } else { Ok(cookies) }
+    if sealed.is_empty() {
+        return Err(Error::Cancelled);
+    }
+    String::from_utf8(os::unseal(&sealed)?).map_err(|_| shut())
 }
 
 /// Whether the page that is open is YouTube Music itself, which ends the way through the sign-in.
@@ -43,21 +49,30 @@ fn arrived(url: &str) -> bool {
 }
 
 /// The other process: shows the page, writes the cookies to the pipe, and ends.
-pub fn window() -> windows::core::Result<()> {
+pub fn window(refresh: bool) -> windows::core::Result<()> {
+    if refresh {
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(20));
+            std::process::exit(1);
+        });
+    }
     let paths = Paths::from_env();
     let folder = paths.data.join(FOLDER);
-    browser::forget(&folder);
     let settings: Settings = read_json(&paths.settings());
-    browser::sign_in(START, &folder, usable_proxy(&settings.proxy).0, |page, window| {
+    browser::sign_in(START, &folder, usable_proxy(&settings.proxy).0, !refresh, move |page, window| {
         if !arrived(&browser::address(Some(page))) {
             return Ok(());
         }
         browser::cookies(page, MUSIC, move |all| {
             let line = all.iter().map(|(name, value)| format!("{name}={value}")).collect::<Vec<_>>().join("; ");
             if can_sign(&parse_cookies(&line)) {
-                let _ = std::io::stdout().write_all(line.as_bytes());
-                let _ = unsafe { DestroyWindow(window) };
+                if let Ok(sealed) = os::seal(line.as_bytes()) {
+                    let _ = std::io::stdout().write_all(&sealed);
+                }
+            } else if !refresh {
+                return;
             }
+            let _ = unsafe { DestroyWindow(window) };
         })
     })
 }

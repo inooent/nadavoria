@@ -50,7 +50,7 @@ use crate::{
     matching::Matcher,
     model::{CardKind, Filter, Item, Track},
     net::Http,
-    os::{self, Site},
+    os,
     pack::{self, Art},
     player::{Player, Snapshot},
     queue::Repeat,
@@ -779,10 +779,7 @@ impl Ui {
         on!(on_ask_lists, |ui| ui.ask_lists());
         on!(on_close_lists, |ui| ui.close_lists());
         on!(on_dismiss, |ui| ui.app.player.dismiss());
-        on!(on_sign_in, |ui| {
-            let data = ui.app.paths.data.clone();
-            ui.account(move |a| a.sign_in(&os::sign_in(Site::YouTube, &data)?).map(drop))
-        });
+        on!(on_sign_in, |ui| ui.account(Account::sign_in_window));
         on!(on_sign_in_with, |ui, pasted| ui.account(move |a| a.sign_in(&pasted).map(drop)));
         on!(on_switch_account, |ui, i| ui.account(move |a| a.switch(i as u32).map(drop)));
         on!(on_sign_out, |ui| ui.account(|a| a.sign_out()));

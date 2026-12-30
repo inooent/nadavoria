@@ -33,7 +33,7 @@ pub fn start(paths: Paths) -> Result<()> {
     let (proxy, proxy_note) = usable_proxy(&settings.proxy);
     let http = Arc::new(Http::new(proxy)?);
     let yt = Arc::new(InnerTube::new(Http::new(proxy)?, Origins::default()));
-    let account = Arc::new(Account::open(yt.clone(), paths.session.clone()));
+    let account = Arc::new(Account::open(yt.clone(), paths.session.clone(), paths.data.clone()));
     let resolver = Arc::new(Resolver::new(yt.clone(), settings.quality));
     // yt-dlp is a program, and only a desktop runs one.
     #[cfg(windows)]

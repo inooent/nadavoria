@@ -28,7 +28,7 @@ pub fn seal(plain: &[u8]) -> Result<Vec<u8>> {
     let opened = unsafe {
         CryptProtectData(&input, windows::core::PWSTR::null(), None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out)
     };
-    opened.map_err(|e| Error::Refused(format!("Spotify's sign-in could not be kept: {e}")))?;
+    opened.map_err(|e| Error::Refused(format!("The sign-in could not be kept: {e}")))?;
     let bytes = unsafe { std::slice::from_raw_parts(out.pbData, out.cbData as usize) }.to_vec();
     unsafe { LocalFree(Some(HLOCAL(out.pbData as *mut core::ffi::c_void))) };
     Ok(bytes)
@@ -39,7 +39,7 @@ pub fn unseal(sealed: &[u8]) -> Result<Vec<u8>> {
     let input = CRYPT_INTEGER_BLOB { cbData: sealed.len() as u32, pbData: sealed.as_ptr() as *mut u8 };
     let mut out = CRYPT_INTEGER_BLOB::default();
     let opened = unsafe { CryptUnprotectData(&input, None, None, None, None, 0, &mut out) };
-    opened.map_err(|_| Error::Refused("Spotify's kept sign-in did not open; sign in again.".into()))?;
+    opened.map_err(|_| Error::Refused("The saved sign-in did not open. Sign in again.".into()))?;
     let bytes = unsafe { std::slice::from_raw_parts(out.pbData, out.cbData as usize) }.to_vec();
     unsafe { LocalFree(Some(HLOCAL(out.pbData as *mut core::ffi::c_void))) };
     Ok(bytes)
@@ -48,7 +48,7 @@ pub fn unseal(sealed: &[u8]) -> Result<Vec<u8>> {
 /// Opens the site's sign-in and waits for its cookies; `Cancelled` when it was closed.
 pub fn sign_in(site: Site, data: &Path) -> Result<String> {
     if site == Site::YouTube {
-        return signin::ask(data);
+        return signin::ask(data, false);
     }
     let shut = || Error::Refused("Spotify's sign-in window did not open.".into());
     let mut child = browser::child("--spotify-sign-in")?;
@@ -66,7 +66,7 @@ pub fn sign_in(site: Site, data: &Path) -> Result<String> {
 pub fn spotify_window() -> windows::core::Result<()> {
     let paths = Paths::from_env();
     let settings: Settings = read_json(&paths.settings());
-    browser::sign_in(START, &paths.data.join(spotify::FOLDER), usable_proxy(&settings.proxy).0, |page, window| {
+    browser::sign_in(START, &paths.data.join(spotify::FOLDER), usable_proxy(&settings.proxy).0, true, |page, window| {
         if !browser::address(Some(page)).starts_with(SITE) {
             return Ok(());
         }

@@ -20,6 +20,10 @@ const LIBRARY_PAGES: usize = 20;
 /// Adds an account's headers to catalog requests; none when signed out.
 pub trait Signer: Send + Sync {
     fn headers(&self) -> Vec<(&'static str, String)>;
+
+    fn read(&self, yt: &InnerTube, endpoint: &str, body: Value) -> Result<Value> {
+        call(yt, self.headers(), endpoint, body)
+    }
 }
 
 pub struct SignedOut;
@@ -63,12 +67,12 @@ impl Catalog {
     }
 
     fn browse(&self, body: Value) -> Result<Value> {
-        call(&self.yt, self.signer.headers(), "browse", body)
+        self.signer.read(&self.yt, "browse", body)
     }
 
     pub fn search(&self, q: &str, f: Filter) -> Result<Vec<Item>> {
         let body = json!({"query": q, "params": f.params()});
-        Ok(parse::search(&call(&self.yt, self.signer.headers(), "search", body)?))
+        Ok(parse::search(&self.signer.read(&self.yt, "search", body)?))
     }
 
     pub fn home(&self) -> Result<Vec<Shelf>> {

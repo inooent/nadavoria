@@ -1066,7 +1066,7 @@ pub mod tests {
         if signed {
             std::fs::write(d.path().join("session.json"), r#"{"cookies":{"SAPISID":"x"}}"#).unwrap();
         }
-        let account = Arc::new(Account::open(yt.clone(), d.path().join("session.json")));
+        let account = Arc::new(Account::open(yt.clone(), d.path().join("session.json"), d.path().into()));
         let cache = Cache::open(&d.path().join("cache"), 1 << 40).unwrap();
         let (card, changes) = (Arc::new(Card::default()), Arc::new(AtomicUsize::new(0)));
         let c = changes.clone();

@@ -68,13 +68,14 @@ pub fn sign_in(
     start: &str,
     folder: &Path,
     proxy: Option<&str>,
+    shown: bool,
     arrived: impl Fn(&ICoreWebView2, HWND) -> windows::core::Result<()> + 'static,
 ) -> windows::core::Result<()> {
     std::thread::spawn(|| {
         let _ = std::io::stdin().read_to_end(&mut vec![]);
         std::process::exit(0);
     });
-    let (window, page) = open("Sign in to Nadavoria", SIZE, true, folder, proxy)?;
+    let (window, page) = open("Sign in to Nadavoria", SIZE, shown, folder, proxy)?;
     unsafe {
         let mut token = 0;
         let moved = SourceChangedEventHandler::create(Box::new(move |page, _| {
