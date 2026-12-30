@@ -4,11 +4,6 @@ import { Button, Chip, Switch } from "controls.slint";
 
 export component Transitions inherits VerticalLayout {
     spacing: 10px;
-    Text {
-        text: "Song transitions";
-        font-size: Theme.text-size; font-weight: 600; color: Theme.text;
-        accessible-role: text;
-    }
     HorizontalLayout {
         alignment: start;
         spacing: 8px;
@@ -21,9 +16,9 @@ export component Transitions inherits VerticalLayout {
     Text {
         color: Theme.dim; font-size: Theme.small-size; wrap: word-wrap;
         accessible-role: text;
-        text: Prefs.transition == 0 ? "Play songs back to back without overlap."
-            : Prefs.transition == 1 ? "Fade between songs for a set time. Short tracks stay separate."
-            : "Match beats when possible. Use a shorter fade for loud endings followed by loud intros.";
+        text: Prefs.transition == 0 ? "Songs play back to back."
+            : Prefs.transition == 1 ? "One song fades into the next."
+            : "Songs blend on the beat.";
     }
     if Prefs.transition == 1: HorizontalLayout {
         alignment: start;
@@ -34,18 +29,5 @@ export component Transitions inherits VerticalLayout {
             font-size: Theme.text-size; color: Theme.text; vertical-alignment: center; accessible-role: text; }
         Button { text: "+"; accessible-label: "Longer fade"; enabled: Prefs.seconds < 12;
             height: 44px; clicked => { Backend.transition(1, Prefs.seconds + 1); } }
-    }
-    if Prefs.transition == 2: VerticalLayout {
-        spacing: 10px;
-        if Prefs.ml-available: Switch { text: "Beat This! Small"; note: "Find beats and downbeats locally. Use standard analysis if unsure.";
-            on: Prefs.ml; clicked => { Backend.mix-option(4); } }
-        Switch { text: "Keep albums gapless"; note: "Play tracks from the same album without mixing.";
-            on: Prefs.albums; clicked => { Backend.mix-option(0); } }
-        Switch { text: "Protect strong endings"; note: "Let a final drum hit ring out before the next song.";
-            on: Prefs.transients; clicked => { Backend.mix-option(1); } }
-        Switch { text: "Match tempo"; note: "Adjust speed by up to 8% during a transition.";
-            on: Prefs.tempo; clicked => { Backend.mix-option(2); } }
-        Switch { text: "Keep intros"; note: "Include quiet lead-ins when mixing.";
-            on: Prefs.intro; clicked => { Backend.mix-option(3); } }
     }
 }

@@ -139,11 +139,6 @@ export global Prefs {
     in property <int> transition;
     in property <int> seconds;
     in property <bool> albums;
-    in property <bool> transients;
-    in property <bool> tempo;
-    in property <bool> intro;
-    in property <bool> ml;
-    in property <bool> ml-available;
     in property <bool> even-volume;
     in property <bool> skip;
     in property <bool> discord;
@@ -390,7 +385,7 @@ export global Backend {
     callback set-close-to-tray(bool);
     callback set-endless(bool);
     callback transition(int,int);
-    callback mix-option(int);
+    callback set-gapless-albums(bool);
     callback set-even-volume(bool);
     callback set-skip(bool);
     callback set-discord(bool);

@@ -78,6 +78,10 @@ impl Resolver {
         }
     }
 
+    pub fn quality(&self) -> Quality {
+        *self.quality.lock().unwrap()
+    }
+
     pub fn set_quality(&self, q: Quality) {
         *self.quality.lock().unwrap() = q;
     }

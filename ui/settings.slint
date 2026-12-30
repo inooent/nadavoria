@@ -32,6 +32,10 @@ component Line inherits HorizontalLayout {
 component Section inherits VerticalLayout {
     in property <string> name;
     spacing: 16px;
+    Rectangle {
+        height: 17px;
+        Rectangle { y: 0; height: 1px; background: Theme.text.with-alpha(0.12); }
+    }
     Heading { text: root.name; }
     @children
 }
@@ -435,10 +439,10 @@ export component SettingsView inherits Scroll {
         }
 
         Section {
-            name: "Playback";
+            name: "Sound";
             Switch {
                 text: "Equalizer";
-                note: Prefs.equalizer ? Prefs.preset + ". Drag a point up for more, down for less." : "Shape the sound with a preset, or by hand.";
+                note: Prefs.equalizer ? Prefs.preset : "Shape the sound yourself.";
                 on: Prefs.equalizer;
                 clicked => { Backend.set-equalizer(!Prefs.equalizer); }
             }
@@ -448,39 +452,61 @@ export component SettingsView inherits Scroll {
                 Presets { }
             }
             Switch {
-                text: "Save data";
-                note: "Smaller files that sound a little less good. For songs loaded from now on.";
-                on: Prefs.data-saver;
-                clicked => { Backend.set-data-saver(!Prefs.data-saver); }
-            }
-            Switch {
-                text: "Endless play";
-                note: "When your queue ends, similar songs follow.";
-                on: Prefs.endless;
-                clicked => { Backend.set-endless(!Prefs.endless); }
-            }
-            Transitions { }
-            Switch {
                 text: "Even volume";
-                note: "Loud songs play quieter, so you need not reach for the volume.";
+                note: "Loud songs play quieter.";
                 on: Prefs.even-volume;
                 clicked => { Backend.set-even-volume(!Prefs.even-volume); }
             }
             Switch {
+                text: "Save data";
+                note: "Smaller files, slightly lower quality.";
+                on: Prefs.data-saver;
+                clicked => { Backend.set-data-saver(!Prefs.data-saver); }
+            }
+        }
+
+        Section {
+            name: "Playback";
+            Switch {
+                text: "Endless play";
+                note: Prefs.transition == 2 ? "When your queue ends, similar songs follow. Those that mix well come first." : "When your queue ends, similar songs follow.";
+                on: Prefs.endless;
+                clicked => { Backend.set-endless(!Prefs.endless); }
+            }
+            Switch {
                 text: "Songs instead of music videos";
-                note: "A video without a song of its own skips talking, scenes and silence. Uses SponsorBlock data.";
+                note: "Skips talking and silence in videos. Uses SponsorBlock data.";
                 on: Prefs.skip;
                 clicked => { Backend.set-skip(!Prefs.skip); }
             }
+        }
+
+        Section {
+            name: "Song transitions";
+            Transitions { }
+            if Prefs.transition == 2: Switch {
+                text: "Gapless albums";
+                note: "Songs of one album play without a transition.";
+                on: Prefs.albums;
+                clicked => { Backend.set-gapless-albums(!Prefs.albums); }
+            }
+        }
+
+        Section {
+            name: "Window";
             Switch {
                 text: "Keep playing when the window is closed";
-                note: "Nadavoria stays beside the clock; quit it there with a right click.";
+                note: "Quit from the icon beside the clock.";
                 on: Prefs.close-to-tray;
                 clicked => { Backend.set-close-to-tray(!Prefs.close-to-tray); }
             }
+        }
+
+        Section {
+            name: "Discord";
             Switch {
-                text: "Discord Rich Presence";
-                note: "Shows the song you play on your Discord profile, where others see it. Needs the Discord app on this PC.";
+                text: "Show what you play";
+                note: "Others see the song on your Discord profile.";
                 on: Prefs.discord;
                 clicked => { Backend.set-discord(!Prefs.discord); }
             }

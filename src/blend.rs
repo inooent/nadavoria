@@ -3,10 +3,6 @@
 
 mod beat_this;
 
-pub fn ml_available() -> bool {
-    beat_this::worker().is_some()
-}
-
 use std::{
     sync::{Arc, atomic::AtomicBool},
     time::Duration,
@@ -187,6 +183,17 @@ impl Sketch {
         (loud as f64 * 0.1 + 0.9).max(end - if fades { FADES } else { QUIET }).min(end)
     }
 
+    /// The beat before it is over, and the one after it has begun, where they are clear.
+    fn last_beat(&self) -> Option<Beat> {
+        let over = self.over();
+        self.beat((over - NEAR).max(0.0), over).filter(|b| b.sure >= SURE)
+    }
+
+    fn first_beat(&self) -> Option<Beat> {
+        let into = self.begun();
+        self.beat(into, into + NEAR).filter(|b| b.sure >= SURE)
+    }
+
     fn begun(&self) -> f64 {
         let least = Self::usual(&self.level) * BEGUN;
         self.level.iter().position(|l| *l > least).map_or(0.0, |i| i as f64 * STEP)
@@ -320,18 +327,14 @@ pub struct Blend {
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Options {
-    pub ml: bool,
     pub fixed: bool,
     pub seconds: u8,
     pub albums: bool,
-    pub transients: bool,
-    pub tempo: bool,
-    pub intro: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { ml: false, fixed: false, seconds: 6, albums: true, transients: true, tempo: true, intro: true }
+        Self { fixed: false, seconds: 6, albums: true }
     }
 }
 
@@ -361,6 +364,8 @@ fn fixed((begin, end): (f64, f64), (into, until): (f64, f64), seconds: u8) -> Op
 
 /// Songs shorter than this are left as they are, in seconds: a blend would be most of them.
 const SHORT: f64 = 20.0;
+/// Beats that meet for less than this are hardly heard, in seconds.
+const SMOOTH: f64 = 4.0;
 
 /// How `a` goes over into `b`. It waits for both to be there, and reads a part of each.
 pub fn between(
@@ -377,7 +382,35 @@ pub fn between(
     if (end - begin).min(until - into) < SHORT {
         return Ok(None);
     }
-    let ml = options.ml && ml_available();
+    let (end, at, start, into) = listen(a, b, cancel)?;
+    let Some(how) = automatic(&end, at, &start) else { return Ok(None) };
+    Ok(Some(Blend { into: into + how.into, ..how }).filter(|b| b.long > 0.0))
+}
+
+/// Whether `b` can follow `a` beat on beat for a while. `None` when no song could: `a` ends without a steady beat, or on
+/// a hit that is to ring out.
+pub fn smooth(a: &Arc<TrackFile>, b: &Arc<TrackFile>, cancel: &Arc<AtomicBool>) -> Result<Option<bool>> {
+    let long = |f: &Arc<TrackFile>| f.music().1 - f.music().0;
+    if long(a) < SHORT {
+        return Ok(None);
+    }
+    if long(b) < SHORT {
+        return Ok(Some(false));
+    }
+    let (end, at, start, _) = listen(a, b, cancel)?;
+    Ok(meets(&end, at, &start))
+}
+
+fn meets(end: &Sketch, at: f64, start: &Sketch) -> Option<bool> {
+    let a = end.last_beat().filter(|_| !strong_end(end, Sketch::usual(&end.level)))?;
+    let same = start.first_beat().is_some_and(|b| speed(a, b).is_some());
+    Some(same && automatic(end, at, start).is_some_and(|how| how.long >= SMOOTH))
+}
+
+/// The end of one song, from which second on it is, and the start of the next with where that is.
+fn listen(a: &Arc<TrackFile>, b: &Arc<TrackFile>, cancel: &Arc<AtomicBool>) -> Result<(Sketch, f64, Sketch, f64)> {
+    let (end, into) = (a.music().1, b.music().0);
+    let ml = beat_this::worker().is_some();
     let look = |f: &Arc<TrackFile>, from: f64, to: f64| -> Result<(Sketch, f64, Option<beat_this::Audio>)> {
         let mut d = Sound::File(f.clone()).open(cancel)?;
         let at = if from > 0.0 { d.seek(Duration::from_secs_f64(from))?.as_secs_f64() } else { 0.0 };
@@ -408,8 +441,7 @@ pub fn between(
     if cancel.load(std::sync::atomic::Ordering::Relaxed) {
         return Err(Error::Cancelled);
     }
-    let Some(how) = automatic(&end, at, &start, options) else { return Ok(None) };
-    Ok(Some(Blend { into: into + how.into, ..how }).filter(|b| b.long > 0.0))
+    Ok((end, at, start, into))
 }
 
 // Compare a final hit with the surrounding music, not the silence after it.
@@ -424,17 +456,17 @@ fn strong_end(sketch: &Sketch, usual: f32) -> bool {
         .any(|(&v, &hit)| v > (usual * 1.6).max(peak * 1.12) && hit > 2.5)
 }
 
-fn automatic(end: &Sketch, at: f64, start: &Sketch, options: Options) -> Option<Blend> {
+fn automatic(end: &Sketch, at: f64, start: &Sketch) -> Option<Blend> {
     let a = Sketch::usual(&end.level);
     let b = Sketch::usual(&start.level);
-    if a < 1e-6 || b < 1e-6 || (options.transients && strong_end(end, a)) {
+    if a < 1e-6 || b < 1e-6 || strong_end(end, a) {
         return None;
     }
-    let mut how = plan(end, at, start, options.tempo);
+    let mut how = plan(end, at, start);
     if how.long <= 0. {
         return None;
     }
-    if options.intro && how.into > 0. {
+    if how.into > 0. {
         // Start earlier by the same amount to keep the beats aligned.
         let lead = how.into / how.speed;
         if how.out < at + lead || lead > 3. {
@@ -447,19 +479,19 @@ fn automatic(end: &Sketch, at: f64, start: &Sketch, options: Options) -> Option<
     Some(how)
 }
 
-#[cfg(test)]
-fn blend(end: &Sketch, at: f64, start: &Sketch) -> Blend {
-    plan(end, at, start, true)
+/// How fast the second must play for its beats to meet those of the first, when that is near enough to its own speed.
+fn speed(a: Beat, b: Beat) -> Option<f64> {
+    // Every second beat of a fast song meets every beat of a slow one.
+    [1.0, 2.0, 0.5].map(|n| b.period * n / a.period).into_iter().find(|s| (s - 1.0).abs() <= STRETCH)
 }
 
 /// `end` begins `at` seconds into the first song and goes to its end; `start` is the beginning of the next.
-fn plan(end: &Sketch, at: f64, start: &Sketch, tempo: bool) -> Blend {
+fn plan(end: &Sketch, at: f64, start: &Sketch) -> Blend {
     let (over, into) = (end.over(), start.begun());
     let long = PLAIN.min(over);
     let plain = Blend { out: at + over - long, into, long, turn: long, speed: 1.0 };
-    let sure = |b: &Beat| b.sure >= SURE;
     let ((a0, a1), (b0, b1)) = (((over - NEAR).max(0.0), over), (into, into + NEAR));
-    let (Some(a), Some(b)) = (end.beat(a0, a1).filter(sure), start.beat(b0, b1).filter(sure)) else {
+    let (Some(a), Some(b)) = (end.last_beat(), start.first_beat()) else {
         let energy = |s: &Sketch, first: usize, last: usize| {
             let slice = &s.level[first.min(s.level.len())..last.min(s.level.len())];
             slice.iter().sum::<f32>() / slice.len().max(1) as f32
@@ -474,12 +506,7 @@ fn plan(end: &Sketch, at: f64, start: &Sketch, tempo: bool) -> Blend {
         }
         return plain;
     };
-    // Every second beat of a fast song meets every beat of a slow one.
-    let speeds = [1.0, 2.0, 0.5].map(|n| b.period * n / a.period);
-    let same = speeds
-        .into_iter()
-        .find(|s| (s - 1.0).abs() <= if tempo { STRETCH } else { 0.002 })
-        .map(|speed| if tempo { speed } else { 1. });
+    let same = speed(a, b);
     let speed = same.unwrap_or(1.0);
     let turn = match same {
         None => 4.0,
@@ -610,8 +637,7 @@ mod tests {
         a.hits = vec![0.; 2400];
         a.level[2380] = 0.9;
         a.hits[2380] = 4.;
-        assert!(automatic(&a, 0., &a, Options::default()).is_none());
-        assert_eq!(automatic(&a, 0., &a, Options { transients: false, ..Default::default() }).unwrap().long, 2.);
+        assert!(automatic(&a, 0., &a).is_none());
     }
 
     #[test]
@@ -620,10 +646,7 @@ mod tests {
         let (a, b) = (60.0 / 120.0, 60.0 / 122.0);
         let end = drums(a, 0.13, 0.0, 27.0, 30.0);
         let start = drums(b, 1.5, 1.2, 30.0, 30.0);
-        let auto =
-            automatic(&end, 170., &start, Options { tempo: false, transients: false, ..Default::default() }).unwrap();
-        assert_eq!((auto.into, auto.speed), (0., 1.));
-        let m = blend(&end, 170.0, &start);
+        let m = plan(&end, 170.0, &start);
         assert!((m.into - 1.2).abs() < 0.02, "{m:?}");
         assert!((m.long - 16.0 * a).abs() < 0.01, "{m:?}");
         assert!((m.speed - b / a).abs() < 0.002, "{m:?}");
@@ -636,15 +659,26 @@ mod tests {
     }
 
     #[test]
+    fn a_smooth_follower_has_the_same_beat() {
+        let end = drums(0.5, 0.1, 0.0, 30.0, 30.0);
+        // Without a final hit that stands out.
+        let next = |period| meets(&end, 100.0, &drums(period, 0.3, 0.0, 30.0, 30.0));
+        assert_eq!([0.5, 0.52, 1.0, 0.62].map(next), [Some(true), Some(true), Some(true), Some(false)]);
+        // A chord alone.
+        assert_eq!(meets(&drums(100.0, -9.0, 0.0, 30.0, 30.0), 100.0, &end), None);
+        assert_eq!(meets(&end, 100.0, &drums(100.0, -9.0, 0.0, 30.0, 30.0)), Some(false));
+    }
+
+    #[test]
     fn half_as_many_beats_meet_too() {
-        let m = blend(&drums(0.35, 0.1, 0.0, 30.0, 30.0), 100.0, &drums(0.70, 0.3, 0.0, 30.0, 30.0));
+        let m = plan(&drums(0.35, 0.1, 0.0, 30.0, 30.0), 100.0, &drums(0.70, 0.3, 0.0, 30.0, 30.0));
         assert!((m.speed - 1.0).abs() < 0.003, "{m:?}");
         assert!((m.long - 16.0 * 0.35).abs() < 0.02, "{m:?}");
     }
 
     #[test]
     fn with_another_tempo_the_first_beat_falls_on_a_beat() {
-        let m = blend(&drums(0.5, 0.1, 0.0, 30.0, 30.0), 100.0, &drums(0.62, 0.3, 0.0, 30.0, 30.0));
+        let m = plan(&drums(0.5, 0.1, 0.0, 30.0, 30.0), 100.0, &drums(0.62, 0.3, 0.0, 30.0, 30.0));
         assert_eq!(m.speed, 1.0);
         // A single bar avoids a long overlap between incompatible beats.
         assert!((m.long - 2.0).abs() < 0.05, "{m:?}");
@@ -671,12 +705,12 @@ mod tests {
     fn incompatible_sustained_notes_use_a_shorter_aligned_fade() {
         let end = drums(0.5, 0.1, 0., 30., 30.);
         let mut start = drums(0.5, 0.1, 0., 30., 30.);
-        let clean = blend(&end, 0., &start);
+        let clean = plan(&end, 0., &start);
         for tones in &mut start.tones {
             *tones = [0.; 12];
             tones[6] = 1.;
         }
-        let clash = blend(&end, 0., &start);
+        let clash = plan(&end, 0., &start);
         assert!(clash.long < clean.long, "{clean:?} {clash:?}");
         assert!((clash.long + clash.out - clean.long - clean.out).abs() < 0.01);
         assert!(off(clash.out, 2., clean.out) < 0.01);
@@ -689,7 +723,7 @@ mod tests {
         let next = |t: f64| if (t - 0.8).rem_euclid(4.0) < 2.0 { 220.0 } else { 293.66 };
         let end = song(0.5, 0.1, 0.0, 30.0, 30.0, |_| 1.0, chord);
         let start = song(0.5, 0.3, 0.0, 30.0, 30.0, |_| 1.0, next);
-        let m = blend(&end, 100.0, &start);
+        let m = plan(&end, 100.0, &start);
         assert!(off(m.out - 100.0 + 0.8 - m.into, 2.0, 1.1) < 0.02, "{m:?}");
     }
 
@@ -699,7 +733,7 @@ mod tests {
         let fading = song(0.5, 0.1, 0.0, 40.0, 45.0, |t| ((40.0 - t) / 15.0).clamp(0.0, 1.0), |_| 220.0);
         let over = fading.over();
         assert!((31.0..34.0).contains(&over), "{over}");
-        let m = blend(&fading, 100.0, &drums(0.5, 0.3, 0.0, 30.0, 30.0));
+        let m = plan(&fading, 100.0, &drums(0.5, 0.3, 0.0, 30.0, 30.0));
         assert!((121.0..126.0).contains(&m.out), "{m:?}");
         let quiet =
             song(0.5, 0.1, 0.0, 40.0, 45.0, |t| if t < 20.0 { 1.0 } else { 0.3 + 0.1 * (t * 1.5).sin() }, |_| 220.0);
@@ -712,7 +746,7 @@ mod tests {
         let end = drums(0.5, 0.1, 0.0, 45.0, 45.0);
         let loud = start.as_loud_as(&end).unwrap();
         assert!((loud - 11.5).abs() < 0.6, "{loud}");
-        let m = blend(&end, 100.0, &start);
+        let m = plan(&end, 100.0, &start);
         assert!((m.turn - 8.0).abs() < 0.02 && (m.long - 16.0).abs() < 0.04, "{m:?}");
         assert!(m.out + m.long > 141.0 && m.out + m.long <= 145.05, "{m:?}");
     }
@@ -722,12 +756,12 @@ mod tests {
         // A chord alone.
         let end = drums(100.0, -9.0, 0.0, 30.0, 30.0);
         let mut start = drums(0.5, 0.3, 0.0, 30.0, 30.0);
-        let short = blend(&end, 100.0, &start);
+        let short = plan(&end, 100.0, &start);
         assert_eq!((short.speed, short.long), (1.0, 2.0));
         for level in &mut start.level[..200] {
             *level *= 0.2;
         }
-        let m = blend(&end, 100.0, &start);
+        let m = plan(&end, 100.0, &start);
         assert_eq!((m.speed, m.long), (1.0, PLAIN));
         assert!((m.out + m.long - 130.0).abs() < 0.05, "{m:?}");
     }
@@ -735,9 +769,9 @@ mod tests {
     #[test]
     fn silence_and_very_little_do_no_harm() {
         let nothing = Sketch::new(RATE);
-        let m = blend(&nothing, 5.0, &nothing);
+        let m = plan(&nothing, 5.0, &nothing);
         assert!(m.out >= 5.0 && m.long == 0.0 && m.speed == 1.0, "{m:?}");
         let quiet = drums(0.5, 0.0, 9.0, 9.0, 2.0);
-        assert!(blend(&quiet, 5.0, &quiet).out >= 5.0);
+        assert!(plan(&quiet, 5.0, &quiet).out >= 5.0);
     }
 }

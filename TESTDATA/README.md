@@ -11,6 +11,8 @@ tests and `src/parse.rs`) and deliberately contain placeholder values only:
 it, and `tone.aac` its first 3 s as bare AAC frames (generated with ffmpeg; regenerate with the
 commands in `scripts/` if needed).
 
+`beat-120.webm` (90 s) and `beat-100.webm` (30 s) are a generated drum at 120 and 100 beats a minute over a quiet tone.
+
 Files:
 
 - `search-*.json` — search shelves: songs, albums, artists, playlists, podcasts, episodes.

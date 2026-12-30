@@ -375,10 +375,10 @@ component SettingsPage inherits Flickable {
         }
 
         Group {
-            name: "Playback";
+            name: "Sound";
             Toggle {
                 text: "Equalizer";
-                note: Prefs.equalizer ? Prefs.preset + ". Drag a point up for more, down for less." : "Shape the sound with a preset, or by hand.";
+                note: Prefs.equalizer ? Prefs.preset : "Shape the sound yourself.";
                 on: Prefs.equalizer;
                 clicked => { Backend.set-equalizer(!Prefs.equalizer); }
             }
@@ -390,29 +390,47 @@ component SettingsPage inherits Flickable {
                 Presets { }
             }
             Toggle {
-                text: "Save data";
-                note: "Smaller files that sound a little less good. On mobile data this is always on.";
-                on: Prefs.data-saver;
-                clicked => { Backend.set-data-saver(!Prefs.data-saver); }
-            }
-            Toggle {
-                text: "Keep playing similar songs";
-                note: "When your queue ends, similar songs follow.";
-                on: Prefs.endless;
-                clicked => { Backend.set-endless(!Prefs.endless); }
-            }
-            Transitions { padding-left: 16px; padding-right: 16px; padding-top: 8px; padding-bottom: 8px; }
-            Toggle {
                 text: "Even volume";
-                note: "Loud songs play quieter, so you need not reach for the volume.";
+                note: "Loud songs play quieter.";
                 on: Prefs.even-volume;
                 clicked => { Backend.set-even-volume(!Prefs.even-volume); }
             }
+        }
+
+        Group {
+            name: "Playback";
+            Toggle {
+                text: "Endless play";
+                note: Prefs.transition == 2 ? "When your queue ends, similar songs follow. Those that mix well come first." : "When your queue ends, similar songs follow.";
+                on: Prefs.endless;
+                clicked => { Backend.set-endless(!Prefs.endless); }
+            }
             Toggle {
                 text: "Songs instead of music videos";
-                note: "A video without a song of its own skips talking, scenes and silence. Uses SponsorBlock data.";
+                note: "Skips talking and silence in videos. Uses SponsorBlock data.";
                 on: Prefs.skip;
                 clicked => { Backend.set-skip(!Prefs.skip); }
+            }
+        }
+
+        Group {
+            name: "Song transitions";
+            Transitions { padding-left: 16px; padding-right: 16px; padding-top: 12px; padding-bottom: 8px; }
+            if Prefs.transition == 2: Toggle {
+                text: "Gapless albums";
+                note: "Songs of one album play without a transition.";
+                on: Prefs.albums;
+                clicked => { Backend.set-gapless-albums(!Prefs.albums); }
+            }
+        }
+
+        Group {
+            name: "Data";
+            Toggle {
+                text: "Save data";
+                note: "Smaller files, slightly lower quality. Always on with mobile data.";
+                on: Prefs.data-saver;
+                clicked => { Backend.set-data-saver(!Prefs.data-saver); }
             }
             Toggle {
                 text: "Download on Wi-Fi only";

@@ -248,7 +248,7 @@ A rail at the left (76px), the page beside it, and the player bar across the bot
 - **Cards:** 168px wide with 20px between, as many whole ones as fit.
 - **Player:** `raised` where the cover lies, fading to `surface` at the edge of the middle part. Three parts: at the left what plays; in the middle the five buttons with the position under them, 40 % of the bar and 300 to 560px wide; at the right lyrics and volume. Below a bar of 1000px the Lyrics button loses its word and the volume slider gets shorter.
 - **Rail:** From a `sidebar_width` of 150px names stand beside the icons instead of under them.
-- **Settings:** One column of at most 660px, 40px between sections and 16px within. What a setting is stands at the left, what changes it at the right. The account comes first, what few people need (folder, proxy) under Advanced near the end.
+- **Settings:** One column of at most 660px, 40px between sections, a hairline above each, and 16px within. A note is one short sentence, and technical names stay out of it. What a setting is stands at the left, what changes it at the right. The account comes first, what few people need (folder, proxy) under Advanced near the end.
 
 ### Named Rules
 **The Centre Rule.** The play button stays in the middle of the window at every width; what lies beside it gives way.

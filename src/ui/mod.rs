@@ -846,19 +846,8 @@ impl Ui {
             });
             ui.apply_transitions();
         });
-        on!(on_mix_option, |ui, index| {
-            ui.change(|s| {
-                let options = &mut s.transitions;
-                let flag = match index {
-                    0 => &mut options.albums,
-                    1 => &mut options.transients,
-                    2 => &mut options.tempo,
-                    3 => &mut options.intro,
-                    4 => &mut options.ml,
-                    _ => return,
-                };
-                *flag = !*flag;
-            });
+        on!(on_set_gapless_albums, |ui, on| {
+            ui.change(|s| s.transitions.albums = on);
             ui.apply_transitions();
         });
         on!(on_set_even_volume, |ui, on| {
@@ -2161,11 +2150,6 @@ impl Ui {
         });
         p.set_seconds(s.transitions.seconds.clamp(1, 12) as i32);
         p.set_albums(s.transitions.albums);
-        p.set_transients(s.transitions.transients);
-        p.set_tempo(s.transitions.tempo);
-        p.set_intro(s.transitions.intro);
-        p.set_ml_available(crate::blend::ml_available());
-        p.set_ml(s.transitions.ml);
         p.set_even_volume(s.even_volume);
         p.set_skip(s.skip);
         p.set_shows(s.shows as i32);

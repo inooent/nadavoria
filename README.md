@@ -42,8 +42,8 @@ One 15 MB program with no background service and no open port.
 
 - **Search and browse** songs, videos, albums, artists, playlists, podcasts and episodes. Results come as you type.
 - **Playback** without gaps between tracks, with a queue, shuffle, repeat and 24/7 live streams.
-- **Song transitions** in Settings. Pick a fixed crossfade of 1–12 seconds or let AutoMix match beats,
-  shorten loud transitions and leave strong endings alone. Off keeps gapless playback.
+- **Song transitions** in Settings. Pick a fixed crossfade of 1–12 seconds or let AutoMix blend songs on the beat.
+  It shortens loud transitions and leaves strong endings alone. Off keeps gapless playback.
 - **Only the music:** songs show and play in place of their music videos. When YouTube Music has only the video, talking,
   scenes and silence in it are left out where people marked them. You can switch this off in Settings.
 - **Listen with friends**: start a room, send the link, and everybody hears the same song at the same moment, on Windows
@@ -61,7 +61,8 @@ One 15 MB program with no background service and no open port.
   does the switch, which keeps your curve.
 - **Even volume:** loud songs are turned down, so that you need not reach for the volume. Quiet ones stay as they were
   recorded. You can switch this off in Settings.
-- **Endless play and radio:** when your queue ends, similar songs follow. **Start radio** in a song's menu plays songs
+- **Endless play and radio:** when your queue ends, similar songs follow. With AutoMix, Nadavoria listens to the start of
+  up to five of them and moves the first one with a matching beat to the front, unless you save data. **Start radio** in a song's menu plays songs
   like it. You can switch endless play off in Settings.
 - **Likes and playlists:** press the heart of a song, or the plus in the player to put it in a playlist. Each song's menu does
   the same. This needs a sign-in.
@@ -327,7 +328,7 @@ Nadavoria has no telemetry. It contacts:
   for your Home, library and lists, using your sign-in and a short-lived code; nothing runs in the background, and
   nothing you play or like here is reported to Spotify. To play one of its songs, Nadavoria searches YouTube Music
   for the title and artist, without your account.
-- **Discord**, only if you switch on **Settings → Playback → Discord Rich Presence**. The Discord app on your PC
+- **Discord**, only if you switch on **Settings → Discord → Show what you play**. The Discord app on your PC
   receives the title, artist, album, times, and the public addresses of the cover and the song's page, and shows them on
   your profile until you pause or quit.
 - **rooms.fireis.my.id**, only while you look for a room or are in one. This server connects the apps of a room. It sees
@@ -424,10 +425,10 @@ and Microsoft's ONNX Runtime CPU files, checks their hashes, and prepares the mo
 Keep the resulting `beat-this` folder beside `target/dist/release/nadavoria.exe`.
 The regular installer does not include that folder.
 
-Choose **Settings → Song transitions → AutoMix** and turn on **Beat This! Small**.
+Choose **Settings → Song transitions → AutoMix**. The worker is used while the folder is there.
 A local worker analyzes 12 seconds from each track when the next track is prepared, then exits.
 Audio stays in memory. AutoMix uses standard signal analysis if the worker is missing, takes too long,
-or cannot find a steady pulse. Turn the switch off to compare both methods on the same queue.
+or cannot find a steady pulse. Rename the folder to compare both methods on the same queue.
 
 ### Development
 
