@@ -496,6 +496,8 @@ pub fn run(app: Arc<App>) -> Result<()> {
         saved: Cell::new((0, first.volume, first.queue.shuffle, first.queue.repeat)),
     });
     UI.set(Some(ui.clone()));
+    #[cfg(windows)]
+    ui.app.account.when_rejected(|| later(Ui::renew));
     Prefs::get(&ui.window).set_signed_in(ui.app.account.signed_in());
     ui.connect();
     ui.dress();
@@ -2211,6 +2213,34 @@ impl Ui {
                 };
                 Prefs::get(&ui.window).set_account_note(note.into());
                 ui.show_settings(false);
+            },
+        );
+    }
+
+    /// YouTube takes the session no more: what needs an account comes back once the browser had new cookies for it.
+    #[cfg(windows)]
+    fn renew(self: &Rc<Self>) {
+        let app = self.app.clone();
+        spawn(
+            move || app.account.renew(),
+            |ui, renewed| {
+                if !renewed {
+                    return;
+                }
+                Prefs::get(&ui.window).set_refused(false);
+                if ui.app.player.snapshot().message.contains(&Error::SessionRejected.to_string()) {
+                    ui.app.player.dismiss();
+                }
+                ui.outdated();
+                ui.learn_likes();
+                let (place, failed) = {
+                    let views = ui.views.borrow();
+                    (views.now().place.clone(), matches!(views.now().state, State::Failed { .. }))
+                };
+                if failed || matches!(place, Place::Home | Place::Library | Place::History) {
+                    ui.load();
+                }
+                ui.show_settings(true);
             },
         );
     }
