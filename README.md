@@ -346,7 +346,7 @@ privacy policies of their own: [Google and YouTube](https://policies.google.com/
 
 **Signing in to YouTube on Windows** opens Google's page in WebView2. Nadavoria keeps the browser profile in
 `sign-in` and protects newly saved cookies in `session.json` with Windows DPAPI. If YouTube rejects a read,
-Nadavoria can reopen YouTube Music in the background and retry once after checking the account handle.
+Nadavoria asks a hidden browser window for new ones, checks that they are of the same account, and loads the page again.
 Signing out clears both the session and the browser profile. Older sessions and manually pasted cookies
 need one sign-in through the window to enable automatic refresh.
 
