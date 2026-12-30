@@ -30,9 +30,6 @@ const SURE: f64 = 2.6;
 /// The beats that both are heard for: four bars, or two of a slow song, for which four last longer than `LONG`.
 const BEATS: f64 = 16.0;
 const LONG: f64 = 10.0;
-/// When the next has another tempo only its first beat can meet one: both are heard for the bars that last so many
-/// seconds. Less sounds like no blend at all, and more like two songs at once.
-const HAND_OVER: f64 = 5.0;
 /// How long both are heard when there is no beat to go by.
 const PLAIN: f64 = 8.0;
 /// Below this part of its usual loudness a song that fades counts as over; below `BEGUN`, any, or as not begun.
@@ -63,6 +60,7 @@ struct Sketch {
     sums: [f32; 3],
     last: [f32; 3],
     level: Vec<f32>,
+    middle: Vec<f32>,
     /// How suddenly it becomes louder, and its bass alone.
     hits: Vec<f32>,
     bass: Vec<f32>,
@@ -95,6 +93,7 @@ impl Sketch {
             sums: [0.0; 3],
             last: [f32::MAX; 3],
             level: vec![],
+            middle: vec![],
             hits: vec![],
             bass: vec![],
             tones: vec![],
@@ -126,6 +125,7 @@ impl Sketch {
                 self.due += self.size;
                 let n = self.size as f32;
                 self.level.push((self.sums.iter().sum::<f32>() / n).sqrt());
+                self.middle.push((self.sums[1] / n).sqrt());
                 let (mut hit, mut hits) = (0.0, 0);
                 for (sum, last) in self.sums.iter_mut().zip(&mut self.last) {
                     let now = (*sum / n + 1e-7).ln();
@@ -387,7 +387,12 @@ pub fn between(
 fn strong_end(sketch: &Sketch, usual: f32) -> bool {
     let end = sketch.level.iter().rposition(|v| *v > usual * 0.08).map_or(0, |i| i + 1);
     let from = end.saturating_sub(45);
-    sketch.level[from..end].iter().zip(&sketch.hits[from..end]).any(|(&v, &hit)| v > usual * 1.6 && hit > 2.5)
+    let previous = &sketch.level[from.saturating_sub(400)..from];
+    let peak = previous.iter().copied().fold(0.0, f32::max);
+    sketch.level[from..end]
+        .iter()
+        .zip(&sketch.hits[from..end])
+        .any(|(&v, &hit)| v > (usual * 1.6).max(peak * 1.12) && hit > 2.5)
 }
 
 fn automatic(end: &Sketch, at: f64, start: &Sketch, options: Options) -> Option<Blend> {
@@ -442,10 +447,13 @@ fn plan(end: &Sketch, at: f64, start: &Sketch, tempo: bool) -> Blend {
     };
     // Every second beat of a fast song meets every beat of a slow one.
     let speeds = [1.0, 2.0, 0.5].map(|n| b.period * n / a.period);
-    let same = speeds.into_iter().find(|s| tempo && (s - 1.0).abs() <= STRETCH);
+    let same = speeds
+        .into_iter()
+        .find(|s| (s - 1.0).abs() <= if tempo { STRETCH } else { 0.002 })
+        .map(|speed| if tempo { speed } else { 1. });
     let speed = same.unwrap_or(1.0);
     let turn = match same {
-        None => (HAND_OVER / (a.period * 4.0)).ceil() * 4.0,
+        None => 4.0,
         Some(_) if a.period * BEATS > LONG => BEATS / 2.0,
         Some(_) => BEATS,
     } * a.period;
@@ -460,7 +468,45 @@ fn plan(end: &Sketch, at: f64, start: &Sketch, tempo: bool) -> Blend {
     if out < 0.0 {
         return plain;
     }
-    Blend { out: at + out, into, long, turn, speed }
+    let mut mix = Blend { out, into, long, turn, speed };
+    if !quiet && same.is_some() {
+        // Keep the downbeat fixed. Enter later by whole bars when the two parts compete.
+        let bar = bars.period;
+        let levels = (Sketch::usual(&end.level), Sketch::usual(&start.level));
+        let mut best = f32::INFINITY;
+        for bars in [4., 2., 1.] {
+            let span = bars * bar;
+            if span > long + 1e-6 {
+                continue;
+            }
+            let candidate = Blend { out: out + long - span, long: span, turn: span, ..mix };
+            let score = overlap(end, start, candidate, levels) + 0.20 * (1. - (span / long) as f32);
+            if score < best {
+                best = score;
+                mix = candidate;
+            }
+        }
+    }
+    mix.out += at;
+    mix
+}
+
+// Sustained midrange and unrelated notes compete most near the middle of a fade.
+fn overlap(end: &Sketch, start: &Sketch, mix: Blend, levels: (f32, f32)) -> f32 {
+    let mut score = 0.;
+    for i in 0..24 {
+        let x = (i as f64 + 0.5) / 24.;
+        let t = mix.long * x;
+        let a = ((mix.out + t) / STEP) as usize;
+        let b = ((mix.into + t * mix.speed) / STEP) as usize;
+        let (Some(left), Some(right)) = (end.tones.get(a), start.tones.get(b)) else { continue };
+        let dot = |p: &[f32; 12], q: &[f32; 12]| p.iter().zip(q).map(|(l, r)| l * r).sum::<f32>();
+        let common = dot(left, right) / (dot(left, left) * dot(right, right)).sqrt().max(1e-9);
+        let presence = |s: &Sketch, j: usize, typical: f32| s.middle[j] / s.level[j].max(typical).max(1e-6);
+        let weight = (4. * x * (1. - x)) as f32;
+        score += weight * presence(end, a, levels.0) * presence(start, b, levels.1) * (1. - common.clamp(0., 1.));
+    }
+    score * mix.long as f32 / 24.
 }
 
 #[cfg(test)]
@@ -571,11 +617,40 @@ mod tests {
     fn with_another_tempo_the_first_beat_falls_on_a_beat() {
         let m = blend(&drums(0.5, 0.1, 0.0, 30.0, 30.0), 100.0, &drums(0.62, 0.3, 0.0, 30.0, 30.0));
         assert_eq!(m.speed, 1.0);
-        // Three bars: long enough to be heard as going over.
-        assert!((m.long - 6.0).abs() < 0.05, "{m:?}");
+        // A single bar avoids a long overlap between incompatible beats.
+        assert!((m.long - 2.0).abs() < 0.05, "{m:?}");
         assert!(off(m.out - 100.0 + 0.3 - m.into, 0.5, 0.1) < 0.012, "{m:?}");
         // Less than a bar may be left out.
         assert!(m.out + m.long > 127.4, "{m:?}");
+    }
+
+    #[test]
+    fn a_repeated_final_drum_is_not_an_isolated_ending() {
+        let mut s = Sketch::new(RATE);
+        s.level = vec![0.2; 1000];
+        s.hits = vec![0.; 1000];
+        for i in (10..1000).step_by(50) {
+            s.level[i] = 0.7;
+            s.hits[i] = 4.;
+        }
+        assert!(!strong_end(&s, 0.2));
+        s.level[960] = 1.;
+        assert!(strong_end(&s, 0.2));
+    }
+
+    #[test]
+    fn incompatible_sustained_notes_use_a_shorter_aligned_fade() {
+        let end = drums(0.5, 0.1, 0., 30., 30.);
+        let mut start = drums(0.5, 0.1, 0., 30., 30.);
+        let clean = blend(&end, 0., &start);
+        for tones in &mut start.tones {
+            *tones = [0.; 12];
+            tones[6] = 1.;
+        }
+        let clash = blend(&end, 0., &start);
+        assert!(clash.long < clean.long, "{clean:?} {clash:?}");
+        assert!((clash.long + clash.out - clean.long - clean.out).abs() < 0.01);
+        assert!(off(clash.out, 2., clean.out) < 0.01);
     }
 
     #[test]
@@ -616,7 +691,14 @@ mod tests {
     #[test]
     fn without_a_beat_it_is_a_plain_fade() {
         // A chord alone.
-        let m = blend(&drums(100.0, -9.0, 0.0, 30.0, 30.0), 100.0, &drums(0.5, 0.3, 0.0, 30.0, 30.0));
+        let end = drums(100.0, -9.0, 0.0, 30.0, 30.0);
+        let mut start = drums(0.5, 0.3, 0.0, 30.0, 30.0);
+        let short = blend(&end, 100.0, &start);
+        assert_eq!((short.speed, short.long), (1.0, 2.0));
+        for level in &mut start.level[..200] {
+            *level *= 0.2;
+        }
+        let m = blend(&end, 100.0, &start);
         assert_eq!((m.speed, m.long), (1.0, PLAIN));
         assert!((m.out + m.long - 130.0).abs() < 0.05, "{m:?}");
     }

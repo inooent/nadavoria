@@ -401,7 +401,7 @@ component SettingsPage inherits Flickable {
                 on: Prefs.endless;
                 clicked => { Backend.set-endless(!Prefs.endless); }
             }
-            Transitions { }
+            Transitions { padding-left: 16px; padding-right: 16px; padding-top: 8px; padding-bottom: 8px; }
             Toggle {
                 text: "Even volume";
                 note: "Loud songs play quieter, so you need not reach for the volume.";

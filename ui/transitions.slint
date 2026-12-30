@@ -23,7 +23,7 @@ export component Transitions inherits VerticalLayout {
         accessible-role: text;
         text: Prefs.transition == 0 ? "Play songs back to back without overlap."
             : Prefs.transition == 1 ? "Fade between songs for a set time. Short tracks stay separate."
-            : "Match the beat when possible. AutoMix shortens the fade when both songs start or end loud.";
+            : "Match beats when possible. Use a shorter fade for loud endings followed by loud intros.";
     }
     if Prefs.transition == 1: HorizontalLayout {
         alignment: start;

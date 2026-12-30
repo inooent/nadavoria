@@ -748,6 +748,8 @@ impl Voice {
 /// in the middle of the first one's leaving, and all else little by little.
 struct Desk {
     pole: f32,
+    gain: f32,
+    release: f32,
     /// The bass of each song and side, and that once more.
     low: [[f32; 2]; 4],
     done: f32,
@@ -758,7 +760,8 @@ struct Desk {
 impl Desk {
     fn new(rate: u32, frames: usize, turn: usize) -> Desk {
         let pole = 1.0 - (-std::f32::consts::TAU * 200.0 / rate as f32).exp();
-        Desk { pole, low: [[0.0; 2]; 4], done: 0.0, frames: frames as f32, turn: turn as f32 }
+        let release = 1. - (-1. / (0.060 * rate as f32)).exp();
+        Desk { pole, gain: 1., release, low: [[0.0; 2]; 4], done: 0.0, frames: frames as f32, turn: turn as f32 }
     }
 
     fn mix(&mut self, out: &mut [f32], into: &[f32]) {
@@ -767,8 +770,9 @@ impl Desk {
             let come = (self.done / self.turn).min(1.0);
             let part = ((self.done - self.frames) / self.turn + 1.0).max(0.0);
             self.done += 1.0;
-            let (into, away) = ((come * FRAC_PI_2).sin(), (part * FRAC_PI_2).cos());
-            let (low_into, low_away) = (((part - 0.5) * 8.0 + 0.5).clamp(0.0, 1.0) * FRAC_PI_2).sin_cos();
+            let ease = |x: f32| x * x * (3. - 2. * x) * FRAC_PI_2;
+            let (into, away) = (ease(come).sin(), ease(part).cos());
+            let (low_into, low_away) = ease(((part - 0.5) * 8.0 + 0.5).clamp(0.0, 1.0)).sin_cos();
             for side in 0..2 {
                 let mut low = [a[side], b[side]];
                 for (song, x) in low.iter_mut().enumerate() {
@@ -777,10 +781,23 @@ impl Desk {
                         *x = *l;
                     }
                 }
-                a[side] =
-                    (low[0] * low_away + low[1] * low_into + (a[side] - low[0]) * away + (b[side] - low[1]) * into)
-                        .clamp(-1., 1.);
+                a[side] = low[0] * low_away + low[1] * low_into + (a[side] - low[0]) * away + (b[side] - low[1]) * into;
             }
+            // Ease peaks into the available headroom with the same gain on both channels.
+            let peak = a[0].abs().max(a[1].abs());
+            self.gain += (1. - self.gain) * self.release;
+            let overlap = (come * (1. - part) * 4.).min(1.);
+            let knee = 0.1 * overlap;
+            let limit = if peak > 1. - knee {
+                let over = peak - (1. - knee);
+                (1. - knee + over * knee / (knee + over)) / peak
+            } else {
+                1.
+            };
+            self.gain = self.gain.min(limit);
+            let gain = (1. - (1. - self.gain) * overlap).min(limit);
+            a[0] *= gain;
+            a[1] *= gain;
         }
     }
 }
@@ -1423,6 +1440,30 @@ mod tests {
         r.e.send(Cmd::Next(None));
         wait_for("the end", || r.ended() == 1);
         assert!(!r.started(2));
+    }
+
+    #[test]
+    fn mix_limits_peaks_without_moving_the_stereo_image() {
+        let mut desk = Desk::new(48000, 480, 480);
+        let mut out = [1., -0.5].repeat(480);
+        desk.mix(&mut out, &[1., -0.5].repeat(480));
+        assert!(out.as_chunks::<2>().0.iter().all(|s| s[0].abs() <= 1. && s[1] == -0.5 * s[0]));
+    }
+
+    #[test]
+    fn a_short_peak_recovers_gradually_and_the_mix_ends_at_unity() {
+        let mut desk = Desk::new(48000, 48000, 48000);
+        let mut out = [0.1, 0.1].repeat(48000);
+        let mut next = out.clone();
+        out[48000] = 1.;
+        next[48000] = 1.;
+        desk.mix(&mut out[..48002], &next[..48002]);
+        let reduced = desk.gain;
+        assert!(reduced < 0.9);
+        desk.mix(&mut out[48002..48962], &next[48002..48962]);
+        assert!(desk.gain > reduced && desk.gain < 0.95);
+        desk.mix(&mut out[48962..], &next[48962..]);
+        assert!((out[95998] - 0.1).abs() < 0.0001);
     }
 
     #[test]

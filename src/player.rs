@@ -825,7 +825,13 @@ impl Player {
         let guest = i.guest().is_some();
         let before = i
             .blend
-            .filter(|_| !guest && !i.live && i.queue.repeat != Repeat::One)
+            .filter(|_| {
+                fetch
+                    && !guest
+                    && !i.live
+                    && i.queue.repeat != Repeat::One
+                    && i.upcoming.as_ref().is_some_and(|u| !u.fetching)
+            })
             .and_then(|options| i.queue.current().filter(|t| options.allows(t, &next)).cloned().map(|t| (t, options)));
         let (Some(u), Some(me)) = (&mut i.upcoming, self.me.upgrade()) else { return };
         let (generation, off) = (u.generation, u.off.0.clone());
