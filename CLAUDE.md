@@ -28,6 +28,8 @@ src/skips.rs              the song for a music video, or else SponsorBlock's mar
 src/romaji.rs             Japanese lyrics in Latin letters; its dictionary is fetched at the first use
 src/blend.rs              where one song goes over into the next, on the beat where both have a clear one; the player
                           asks for it, the engine does it
+src/blend/beat_this.rs    the optional Beat This! worker (Windows x64), which finds beats for AutoMix; scripts/beat-this.py builds it
+                          from beat-this.cpp into a folder beside the exe. Without it, signal analysis does the work
 src/rate.rs, stretch.rs   a song at another sample rate, so that the sound output stays open; at another speed with its own pitch
 src/discord.rs            what plays, on the user's Discord profile, through Discord's named pipe; off by default
 src/browser.rs            the WebView2 window that the sign-ins share

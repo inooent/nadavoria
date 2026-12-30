@@ -37,6 +37,8 @@ export component Transitions inherits VerticalLayout {
     }
     if Prefs.transition == 2: VerticalLayout {
         spacing: 10px;
+        if Prefs.ml-available: Switch { text: "Beat This! Small"; note: "Find beats and downbeats locally. Use standard analysis if unsure.";
+            on: Prefs.ml; clicked => { Backend.mix-option(4); } }
         Switch { text: "Keep albums gapless"; note: "Play tracks from the same album without mixing.";
             on: Prefs.albums; clicked => { Backend.mix-option(0); } }
         Switch { text: "Protect strong endings"; note: "Let a final drum hit ring out before the next song.";

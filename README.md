@@ -409,6 +409,26 @@ powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 
 The Android app is built with `python scripts/android.py`; [CLAUDE.md](CLAUDE.md#run-and-verify) says what it needs.
 
+### Optional beat tracking on Windows x64
+
+AutoMix runs without extra files. To try [Beat This! Small](https://github.com/CPJKU/beat_this)
+for beat and downbeat detection, run these commands from an x64 Visual Studio developer shell with Python 3.
+
+```powershell
+cargo build --release --target-dir target/dist
+python scripts/beat-this.py
+```
+
+The script downloads [the ONNX conversion](https://huggingface.co/nilsbc/beat-this-onnx)
+and Microsoft's ONNX Runtime CPU files, checks their hashes, and prepares the models locally.
+Keep the resulting `beat-this` folder beside `target/dist/release/nadavoria.exe`.
+The regular installer does not include that folder.
+
+Choose **Settings → Song transitions → AutoMix** and turn on **Beat This! Small**.
+A local worker analyzes 12 seconds from each track when the next track is prepared, then exits.
+Audio stays in memory. AutoMix uses standard signal analysis if the worker is missing, takes too long,
+or cannot find a steady pulse. Turn the switch off to compare both methods on the same queue.
+
 ### Development
 
 ```bash

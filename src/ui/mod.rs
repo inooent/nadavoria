@@ -854,6 +854,7 @@ impl Ui {
                     1 => &mut options.transients,
                     2 => &mut options.tempo,
                     3 => &mut options.intro,
+                    4 => &mut options.ml,
                     _ => return,
                 };
                 *flag = !*flag;
@@ -2163,6 +2164,8 @@ impl Ui {
         p.set_transients(s.transitions.transients);
         p.set_tempo(s.transitions.tempo);
         p.set_intro(s.transitions.intro);
+        p.set_ml_available(crate::blend::ml_available());
+        p.set_ml(s.transitions.ml);
         p.set_even_volume(s.even_volume);
         p.set_skip(s.skip);
         p.set_shows(s.shows as i32);

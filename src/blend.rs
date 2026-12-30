@@ -1,6 +1,12 @@
 //! Where one song may go over into the next so that their beats meet: finds the tempo and the beats at the end of
 //! one and at the start of the other, from no more than how loud they are, a hundred times a second.
 
+mod beat_this;
+
+pub fn ml_available() -> bool {
+    beat_this::worker().is_some()
+}
+
 use std::{
     sync::{Arc, atomic::AtomicBool},
     time::Duration,
@@ -50,6 +56,7 @@ struct Note {
 
 /// How a piece of a song sounds, step by step.
 struct Sketch {
+    grid: Option<(Beat, Option<Beat>)>,
     /// Samples in a step.
     size: f64,
     due: f64,
@@ -84,6 +91,7 @@ impl Sketch {
             Note { turn: ((turn.cos() * less) as f32, (turn.sin() * less) as f32), heard: (0.0, 0.0) }
         };
         Sketch {
+            grid: None,
             size,
             due: size,
             count: 0.0,
@@ -186,6 +194,9 @@ impl Sketch {
 
     /// The bars between two times: each begins on the beat that most often brings another chord and a bass.
     fn bar(&self, beat: Beat, from: f64, to: f64) -> Beat {
+        if let Some((_, Some(bar))) = self.grid {
+            return bar;
+        }
         let at = |s: f64| ((s.max(0.0) / STEP) as usize).min(self.hits.len());
         let first = beat.after(from);
         let beats: Vec<f64> =
@@ -222,6 +233,9 @@ impl Sketch {
 
     /// The beat between two times.
     fn beat(&self, from: f64, to: f64) -> Option<Beat> {
+        if let Some((beat, _)) = self.grid {
+            return Some(beat);
+        }
         let at = |s: f64| ((s / STEP) as usize).min(self.hits.len());
         let hits = &self.hits[at(from)..at(to)];
         if (hits.len() as f64) < 6.0 / STEP {
@@ -306,6 +320,7 @@ pub struct Blend {
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Options {
+    pub ml: bool,
     pub fixed: bool,
     pub seconds: u8,
     pub albums: bool,
@@ -316,7 +331,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Self { fixed: false, seconds: 6, albums: true, transients: true, tempo: true, intro: true }
+        Self { ml: false, fixed: false, seconds: 6, albums: true, transients: true, tempo: true, intro: true }
     }
 }
 
@@ -362,23 +377,37 @@ pub fn between(
     if (end - begin).min(until - into) < SHORT {
         return Ok(None);
     }
-    let look = |f: &Arc<TrackFile>, from: f64, to: f64| -> Result<(Sketch, f64)> {
+    let ml = options.ml && ml_available();
+    let look = |f: &Arc<TrackFile>, from: f64, to: f64| -> Result<(Sketch, f64, Option<beat_this::Audio>)> {
         let mut d = Sound::File(f.clone()).open(cancel)?;
         let at = if from > 0.0 { d.seek(Duration::from_secs_f64(from))?.as_secs_f64() } else { 0.0 };
         let (mut s, mut buf) = (Sketch::new(d.rate()), vec![]);
+        let mut audio = ml.then(|| beat_this::Audio::new(d.rate(), (to - at).clamp(0., 55.) + 1.));
         while (s.level.len() as f64) < (to - at) / STEP && d.next(&mut buf)? {
             if cancel.load(std::sync::atomic::Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
             s.add(&buf);
+            if let Some(a) = &mut audio {
+                a.add(&buf)
+            }
         }
-        f.failure().map_or(Ok((s, at)), |why| Err(Error::Refused(why)))
+        f.failure().map_or(Ok((s, at, audio)), |why| Err(Error::Refused(why)))
     };
     // The next song's start is there first, and tells soonest that it cannot be had.
-    let (start, into) = look(b, into, into + START)?;
+    let (mut start, into, next) = look(b, into, into + START)?;
     // A little more than there should be, in case its length is not told right.
     let more = if end * 1e3 < a.duration_ms() as f64 { 0.0 } else { END * 0.2 };
-    let (end, at) = look(a, end - END, end + more)?;
+    let (mut end, at, audio) = look(a, end - END, end + more)?;
+    if let (Some(a), Some(b)) = (audio, next)
+        && beat_this::apply(&mut end, &mut start, a, b, cancel).is_none()
+        && !cancel.load(std::sync::atomic::Ordering::Relaxed)
+    {
+        crate::log::line("Beat This! unavailable, using signal analysis");
+    }
+    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err(Error::Cancelled);
+    }
     let Some(how) = automatic(&end, at, &start, options) else { return Ok(None) };
     Ok(Some(Blend { into: into + how.into, ..how }).filter(|b| b.long > 0.0))
 }
