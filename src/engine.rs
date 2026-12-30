@@ -669,12 +669,46 @@ impl Level {
     }
 }
 
+/// Brings a song in as loud as the one before it, and little by little to its own loudness.
+struct Meet {
+    gain: f32,
+    hold: f32,
+    over: f32,
+    done: f32,
+}
+
+impl Meet {
+    /// `level` is how much louder the first one is, for a blend of so many `frames`.
+    fn new(level: f32, frames: usize, rate: u32) -> Option<Meet> {
+        if !(level.is_finite() && level > 0.0) {
+            return None;
+        }
+        let (gain, frames) = (level.clamp(0.5, 1.4), frames as f32);
+        // A song that was made louder is back before it is alone: nothing holds its peaks then.
+        let (hold, over) = if gain > 1.0 { (frames / 2.0, frames / 2.0) } else { (frames, EASE as f32 * rate as f32) };
+        Some(Meet { gain, hold, over, done: 0.0 })
+    }
+
+    fn turn(&mut self, sound: &mut [f32]) {
+        for f in sound.as_chunks_mut::<2>().0 {
+            let part = ((self.done - self.hold) / self.over).clamp(0.0, 1.0);
+            if part == 1.0 {
+                return;
+            }
+            let gain = self.gain.powf(1.0 - part);
+            *f = f.map(|x| x * gain);
+            self.done += 1.0;
+        }
+    }
+}
+
 /// A song on its way into the ring, at the ring's rate.
 struct Voice {
     decoder: Decoder,
     level: Level,
     turn: Option<Rate>,
     stretch: Option<Stretch>,
+    meet: Option<Meet>,
     raw: Vec<f32>,
     ready: Vec<f32>,
     /// So much of `ready` was taken.
@@ -684,7 +718,7 @@ struct Voice {
 
 impl Voice {
     fn new(decoder: Decoder, turn: Option<Rate>, level: Level) -> Voice {
-        Voice { decoder, level, turn, stretch: None, raw: vec![], ready: vec![], used: 0, over: false }
+        Voice { decoder, level, turn, stretch: None, meet: None, raw: vec![], ready: vec![], used: 0, over: false }
     }
 
     fn left(&self) -> &[f32] {
@@ -715,6 +749,9 @@ impl Voice {
                 if self.over {
                     s.end(&mut self.ready);
                 }
+            }
+            if let Some(m) = &mut self.meet {
+                m.turn(&mut self.ready);
             }
         }
         Ok(true)
@@ -755,13 +792,27 @@ struct Desk {
     done: f32,
     frames: f32,
     turn: f32,
+    /// What is heard again of the first song, and where in it.
+    echo: Vec<[f32; 2]>,
+    at: usize,
 }
 
 impl Desk {
-    fn new(rate: u32, frames: usize, turn: usize) -> Desk {
+    fn new(rate: u32, frames: usize, turn: usize, echo: f64) -> Desk {
         let pole = 1.0 - (-std::f32::consts::TAU * 200.0 / rate as f32).exp();
         let release = 1. - (-1. / (0.060 * rate as f32)).exp();
-        Desk { pole, gain: 1., release, low: [[0.0; 2]; 4], done: 0.0, frames: frames as f32, turn: turn as f32 }
+        let echo = if (0.1..=1.0).contains(&echo) { vec![[0.0; 2]; (echo * rate as f64) as usize] } else { vec![] };
+        Desk {
+            pole,
+            gain: 1.,
+            release,
+            low: [[0.0; 2]; 4],
+            done: 0.0,
+            frames: frames as f32,
+            turn: turn as f32,
+            echo,
+            at: 0,
+        }
     }
 
     fn mix(&mut self, out: &mut [f32], into: &[f32]) {
@@ -771,7 +822,9 @@ impl Desk {
             let part = ((self.done - self.frames) / self.turn + 1.0).max(0.0);
             self.done += 1.0;
             let ease = |x: f32| x * x * (3. - 2. * x) * FRAC_PI_2;
-            let (into, away) = (ease(come).sin(), ease(part).cos());
+            // One that is heard again leaves in half the time: its echoes take the rest.
+            let gone = if self.echo.is_empty() { part } else { (part * 2.0).min(1.0) };
+            let (into, away) = (ease(come).sin(), ease(gone).cos());
             let (low_into, low_away) = ease(((part - 0.5) * 8.0 + 0.5).clamp(0.0, 1.0)).sin_cos();
             for side in 0..2 {
                 let mut low = [a[side], b[side]];
@@ -781,8 +834,16 @@ impl Desk {
                         *x = *l;
                     }
                 }
-                a[side] = low[0] * low_away + low[1] * low_into + (a[side] - low[0]) * away + (b[side] - low[1]) * into;
+                let mut first = (a[side] - low[0]) * away;
+                if let Some(echo) = self.echo.get_mut(self.at) {
+                    // Without its bass, and each time quieter.
+                    let again = echo[side] * 0.6;
+                    echo[side] = if part > 0.0 { first + again } else { 0.0 };
+                    first += again * (1.0 - part);
+                }
+                a[side] = low[0] * low_away + low[1] * low_into + first + (b[side] - low[1]) * into;
             }
+            self.at = if self.at + 1 < self.echo.len() { self.at + 1 } else { 0 };
             // Ease peaks into the available headroom with the same gain on both channels.
             let peak = a[0].abs().max(a[1].abs());
             self.gain += (1. - self.gain) * self.release;
@@ -908,7 +969,7 @@ impl Work {
         let now = base + (self.line.0.lock().unwrap().written - first) as f64 / rate as f64;
         let (start, end) = file.next_skip(from, now)?;
         let after = ((start - now).max(0.0) * rate as f64) as u64;
-        let how = Blend { out: start.max(now), into: end, long: JUMP, turn: JUMP, speed: 1.0 };
+        let how = Blend { out: start.max(now), into: end, long: JUMP, turn: JUMP, speed: 1.0, level: 0.0, echo: 0.0 };
         (after < frames).then_some((after, how, end * 1e3 >= file.duration_ms() as f64))
     }
 
@@ -971,9 +1032,11 @@ impl Work {
         let turn = (d.rate() != rate).then(|| Rate::new(d.rate(), rate));
         let level = self.level(d.rate());
         let stretch = (how.speed != 1.0).then(|| Stretch::new(rate, ease));
-        let mut new = Voice { stretch, ..Voice::new(d, turn, level) };
+        // As both are heard: loud songs may be turned down.
+        let meet = Meet::new(how.level * voice.level.wanted() / level.wanted(), frames, rate);
+        let mut new = Voice { stretch, meet, ..Voice::new(d, turn, level) };
         let (mut out, mut into) = (vec![], vec![]);
-        let mut desk = Desk::new(rate, frames, (how.turn * rate as f64) as usize);
+        let mut desk = Desk::new(rate, frames, (how.turn * rate as f64) as usize, how.echo);
         let mut done = 0;
         while done < frames {
             let n = (frames - done).min(1024);
@@ -1409,7 +1472,7 @@ mod tests {
         r.e.send(Cmd::Even(true));
         r.load(1, &loud_tone(12.04), 0.0, true);
         r.e.send(Cmd::Next(Some((2, loud_tone(6.02)))));
-        r.e.send(Cmd::Blend(2, Blend { out: 8.0, into: 1.0, long: 2.0, turn: 2.0, speed: 1.0 }));
+        r.e.send(Cmd::Blend(2, Blend { out: 8.0, into: 1.0, long: 2.0, turn: 2.0, speed: 1.0, level: 0.0, echo: 0.0 }));
         wait_for("the end", || r.ended() == 1);
         near((peak(&r, 11.0, 18.0) / peak(&r, 1.0, 7.0)).into(), 2.0, 0.05);
         assert!(peak(&r, 8.0, 10.0) < peak(&r, 11.0, 18.0) * 1.5);
@@ -1444,7 +1507,7 @@ mod tests {
 
     #[test]
     fn mix_limits_peaks_without_moving_the_stereo_image() {
-        let mut desk = Desk::new(48000, 480, 480);
+        let mut desk = Desk::new(48000, 480, 480, 0.0);
         let mut out = [1., -0.5].repeat(480);
         desk.mix(&mut out, &[1., -0.5].repeat(480));
         assert!(out.as_chunks::<2>().0.iter().all(|s| s[0].abs() <= 1. && s[1] == -0.5 * s[0]));
@@ -1452,7 +1515,7 @@ mod tests {
 
     #[test]
     fn a_short_peak_recovers_gradually_and_the_mix_ends_at_unity() {
-        let mut desk = Desk::new(48000, 48000, 48000);
+        let mut desk = Desk::new(48000, 48000, 48000, 0.0);
         let mut out = [0.1, 0.1].repeat(48000);
         let mut next = out.clone();
         out[48000] = 1.;
@@ -1472,9 +1535,12 @@ mod tests {
         let t = tone("webm");
         r.load(1, &t, 0.0, true);
         r.e.send(Cmd::Next(Some((2, t.clone()))));
-        r.e.send(Cmd::Blend(2, Blend { out: 8.0, into: 1.0, long: 2.0, turn: 2.0, speed: 1.02 }));
+        r.e.send(Cmd::Blend(
+            2,
+            Blend { out: 8.0, into: 1.0, long: 2.0, turn: 2.0, speed: 1.02, level: 0.0, echo: 0.0 },
+        ));
         // Not about the next one.
-        r.e.send(Cmd::Blend(3, Blend { out: 3.0, into: 0.0, long: 2.0, turn: 2.0, speed: 1.0 }));
+        r.e.send(Cmd::Blend(3, Blend { out: 3.0, into: 0.0, long: 2.0, turn: 2.0, speed: 1.0, level: 0.0, echo: 0.0 }));
         wait_for("the second", || r.started(2));
         let heard = r.heard() / 48000.0;
         assert!((7.9..9.5).contains(&heard), "it came in at {heard}");
@@ -1505,7 +1571,7 @@ mod tests {
         let loud = |s: &[f32], t: f64| s[(t * 96000.0) as usize..][..9600].iter().fold(0f32, |m, s| m.max(s.abs()));
         let (none, bass, high) = (vec![0.0; 96000 * 8], tone(50.0), tone(2000.0));
         let mixed = |out: &[f32], into: &[f32]| {
-            let (mut desk, mut out) = (Desk::new(48000, 48000 * 8, 48000 * 8), out.to_vec());
+            let (mut desk, mut out) = (Desk::new(48000, 48000 * 8, 48000 * 8, 0.0), out.to_vec());
             out.chunks_mut(2048).zip(into.chunks(2048)).for_each(|(a, b)| desk.mix(a, b));
             out
         };
@@ -1519,6 +1585,41 @@ mod tests {
     }
 
     #[test]
+    fn a_song_comes_in_as_loud_as_the_last_and_goes_to_its_own_loudness() {
+        assert!(Meet::new(0.0, 10, 10).is_none() && Meet::new(f32::NAN, 10, 10).is_none());
+        // A blend of 2 s at 100 samples a second.
+        let at = |level: f32, times: [usize; 4]| {
+            let mut sound = vec![1.0; 2 * 1200];
+            Meet::new(level, 200, 100).unwrap().turn(&mut sound);
+            times.map(|t| (sound[2 * t] * 100.0).round() / 100.0)
+        };
+        assert_eq!(at(0.5, [0, 199, 600, 1100]), [0.5, 0.5, 0.71, 1.0]);
+        assert_eq!(at(0.01, [0, 199, 600, 1100]), [0.5, 0.5, 0.71, 1.0]);
+        assert_eq!(at(1.4, [0, 99, 150, 200]), [1.4, 1.4, 1.18, 1.0]);
+    }
+
+    #[test]
+    fn echoes_follow_the_first_song_and_are_over_with_it() {
+        // One click of the first song, early in a blend of 2 s, then nothing.
+        let heard = |echo: f64| {
+            let (mut desk, mut out) = (Desk::new(48000, 96000, 96000, echo), vec![0.0; 192000]);
+            out[2 * 4800..2 * 4803].fill(0.8);
+            desk.mix(&mut out, &vec![0.0; 192000]);
+            [0.1, 0.35, 0.6, 1.85].map(|t| {
+                let at = (t * 96000.0) as usize;
+                out[at - 96..at + 192].iter().fold(0f32, |m, s| m.max(s.abs()))
+            })
+        };
+        let [click, once, twice, last] = heard(0.25);
+        assert!(
+            click > 0.7 && once > 0.3 && twice > 0.1 && twice < once && last < 0.02,
+            "{click} {once} {twice} {last}"
+        );
+        assert!(heard(0.0)[1] < 0.05);
+        assert!(Desk::new(48000, 1, 1, 1e9).echo.is_empty() && Desk::new(48000, 1, 1, f64::NAN).echo.is_empty());
+    }
+
+    #[test]
     fn a_blend_that_comes_late_begins_at_once() {
         // From 5 s, where it should have begun at 4; and from 9 s, where it should be over.
         for (from, least, most) in [(5.0, 11.0, 15.0), (9.0, 11.0, 13.0)] {
@@ -1526,7 +1627,10 @@ mod tests {
             let t = tone("webm");
             r.load(1, &t, from, true);
             r.e.send(Cmd::Next(Some((2, t.clone()))));
-            r.e.send(Cmd::Blend(2, Blend { out: 4.0, into: 1.0, long: 4.0, turn: 4.0, speed: 1.02 }));
+            r.e.send(Cmd::Blend(
+                2,
+                Blend { out: 4.0, into: 1.0, long: 4.0, turn: 4.0, speed: 1.02, level: 0.0, echo: 0.0 },
+            ));
             wait_for("the end", || r.ended() == 1);
             let heard = r.heard() / 48000.0;
             assert!((least - 0.1..most).contains(&heard), "{from}: {heard}");
@@ -1539,7 +1643,7 @@ mod tests {
         let t = tone("webm");
         r.load(1, &t, 11.5, true);
         r.e.send(Cmd::Next(Some((2, t.clone()))));
-        r.e.send(Cmd::Blend(2, Blend { out: 8.0, into: 1.0, long: 2.0, turn: 2.0, speed: 1.0 }));
+        r.e.send(Cmd::Blend(2, Blend { out: 8.0, into: 1.0, long: 2.0, turn: 2.0, speed: 1.0, level: 0.0, echo: 0.0 }));
         wait_for("the end", || r.ended() == 1);
         near(r.heard() / 48000.0, 12.5, 0.1);
     }

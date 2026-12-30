@@ -1,5 +1,5 @@
-// Windows CPU worker. Read two 12-second mono clips and return 50 beat/downbeat pairs per second of each, then for each
-// whether somebody sings, once every 512 samples.
+// Windows CPU worker, asked with two numbers: of how many 12-second mono clips to tell the voice, and of how many after
+// them the beat. Of each it returns whether somebody sings, once every 512 samples, or 50 beat/downbeat pairs a second.
 #define NOMINMAX
 #define ORT_API_MANUAL_INIT
 #include <windows.h>
@@ -9,6 +9,7 @@
 #include <cmath>
 #include <complex>
 #include <cstdio>
+#include <cstdlib>
 #include <vector>
 #include "onnxruntime_cxx_api.h"
 
@@ -115,19 +116,58 @@ int main(int argc, char **argv) try {
     opts.AddConfigEntry("session.use_ort_model_bytes_directly", "1");
     opts.AddConfigEntry("session.use_ort_model_bytes_for_initializers", "1");
     opts.AddConfigEntry("session.disable_prepacking", "1");
+    if (argc != 3)
+        return 6;
+    const int voices = std::atoi(argv[1]), beats = std::atoi(argv[2]);
+    if (voices < 0 || voices > 4 || beats < 0 || beats > 4)
+        return 6;
     auto cpu = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
+    std::vector<short> pcm(samples);
+    if (voices) {
+        Model weights(L"vocals.ort");
+        Ort::Session net(env, weights.data, weights.size, opts);
+        const char *in = "x", *out = "y";
+        const int64_t shape[] = {2, 1, spectra, bins};
+        for (int clip = 0; clip < voices; clip++) {
+            if (fread(pcm.data(), sizeof(short), samples, stdin) != samples)
+                return 3;
+            auto all = spectrum(pcm);
+            auto x = Ort::Value::CreateTensor<float>(cpu, all.data(), all.size(), shape, 4);
+            auto y = net.Run(Ort::RunOptions{nullptr}, &in, &x, 1, &out, 1);
+            if (y[0].GetTensorTypeAndShapeInfo().GetElementCount() != all.size())
+                return 4;
+            auto voice = y[0].GetTensorData<float>();
+            Floats sung(spectra), loud(spectra);
+            for (int f = 0; f < spectra; f++)
+                for (int k = f * bins; k < (f + 1) * bins; k++) {
+                    sung[f] += voice[k] * voice[k];
+                    loud[f] += all[k] * all[k];
+                }
+            std::nth_element(loud.begin(), loud.begin() + spectra * 3 / 4, loud.end());
+            // Half a second of voice, against how loud the clip usually is.
+            const float least = std::max(loud[spectra * 3 / 4] * 0.025f, 1e-6f);
+            unsigned char result[spectra];
+            for (int f = 0; f < spectra; f++) {
+                const int from = std::max(f - 11, 0), to = std::min(f + 11, spectra);
+                float sum = 0;
+                for (int i = from; i < to; i++)
+                    sum += sung[i];
+                result[f] = sum / (to - from) > least;
+            }
+            if (fwrite(result, 1, sizeof(result), stdout) != sizeof(result))
+                return 5;
+        }
+    }
+    if (!beats)
+        return 0;
     const char *audio = "audio", *mel = "mel";
-    Floats features[2];
-    std::vector<short> clips[2];
+    std::vector<Floats> features(beats);
     {
         Model frontWeights(L"logmel.ort");
         Ort::Session front(env, frontWeights.data, frontWeights.size, opts);
         Floats mono(samples);
         const int64_t shape[] = {1, samples};
-        for (int clip = 0; clip < 2; clip++) {
-            auto &pcm = clips[clip];
-            auto &f = features[clip];
-            pcm.resize(samples);
+        for (auto &f : features) {
             if (fread(pcm.data(), sizeof(short), samples, stdin) != samples)
                 return 3;
             for (int i = 0; i < samples; i++)
@@ -140,57 +180,24 @@ int main(int argc, char **argv) try {
             f.assign(data, data + frames * 128);
         }
     }
-    {
-        Model weights(L"beat_this_small0.ort");
-        Ort::Session net(env, weights.data, weights.size, opts);
-        const char *outputs[] = {"beat_logits", "downbeat_logits"};
-        // In one piece: with less around it the model loses the beat more often.
-        const int64_t shape[] = {1, frames, 128};
-        for (auto &f : features) {
-            auto x = Ort::Value::CreateTensor<float>(cpu, f.data(), f.size(), shape, 3);
-            auto y = net.Run(Ort::RunOptions{nullptr}, &mel, &x, 1, outputs, 2);
-            unsigned char result[frames][2];
-            for (int ch = 0; ch < 2; ch++) {
-                if (y[ch].GetTensorTypeAndShapeInfo().GetElementCount() != frames)
-                    return 4;
-                auto scores = y[ch].GetTensorData<float>();
-                for (int i = 0; i < frames; i++) {
-                    if (!std::isfinite(scores[i]))
-                        return 4;
-                    result[i][ch] = static_cast<unsigned char>(255.f / (1.f + std::exp(-scores[i])) + .5f);
-                }
-            }
-            if (fwrite(result, 1, sizeof(result), stdout) != sizeof(result))
-                return 5;
-        }
-    }
-    Model weights(L"vocals.ort");
+    Model weights(L"beat_this_small0.ort");
     Ort::Session net(env, weights.data, weights.size, opts);
-    const char *in = "x", *out = "y";
-    const int64_t shape[] = {2, 1, spectra, bins};
-    for (auto &pcm : clips) {
-        auto all = spectrum(pcm);
-        auto x = Ort::Value::CreateTensor<float>(cpu, all.data(), all.size(), shape, 4);
-        auto y = net.Run(Ort::RunOptions{nullptr}, &in, &x, 1, &out, 1);
-        if (y[0].GetTensorTypeAndShapeInfo().GetElementCount() != all.size())
-            return 4;
-        auto voice = y[0].GetTensorData<float>();
-        Floats sung(spectra), loud(spectra);
-        for (int f = 0; f < spectra; f++)
-            for (int k = f * bins; k < (f + 1) * bins; k++) {
-                sung[f] += voice[k] * voice[k];
-                loud[f] += all[k] * all[k];
+    const char *outputs[] = {"beat_logits", "downbeat_logits"};
+    // In one piece: with less around it the model loses the beat more often.
+    const int64_t shape[] = {1, frames, 128};
+    for (auto &f : features) {
+        auto x = Ort::Value::CreateTensor<float>(cpu, f.data(), f.size(), shape, 3);
+        auto y = net.Run(Ort::RunOptions{nullptr}, &mel, &x, 1, outputs, 2);
+        unsigned char result[frames][2];
+        for (int ch = 0; ch < 2; ch++) {
+            if (y[ch].GetTensorTypeAndShapeInfo().GetElementCount() != frames)
+                return 4;
+            auto scores = y[ch].GetTensorData<float>();
+            for (int i = 0; i < frames; i++) {
+                if (!std::isfinite(scores[i]))
+                    return 4;
+                result[i][ch] = static_cast<unsigned char>(255.f / (1.f + std::exp(-scores[i])) + .5f);
             }
-        std::nth_element(loud.begin(), loud.begin() + spectra * 3 / 4, loud.end());
-        // Half a second of voice, against how loud the clip usually is.
-        const float least = std::max(loud[spectra * 3 / 4] * 0.025f, 1e-6f);
-        unsigned char result[spectra];
-        for (int f = 0; f < spectra; f++) {
-            const int from = std::max(f - 11, 0), to = std::min(f + 11, spectra);
-            float sum = 0;
-            for (int i = from; i < to; i++)
-                sum += sung[i];
-            result[f] = sum / (to - from) > least;
         }
         if (fwrite(result, 1, sizeof(result), stdout) != sizeof(result))
             return 5;

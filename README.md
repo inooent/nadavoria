@@ -43,7 +43,8 @@ One 15 MB program with no background service and no open port.
 - **Search and browse** songs, videos, albums, artists, playlists, podcasts and episodes. Results come as you type.
 - **Playback** without gaps between tracks, with a queue, shuffle, repeat and 24/7 live streams.
 - **Song transitions** in Settings. Pick a fixed crossfade of 1–12 seconds or let AutoMix blend songs on the beat,
-  for up to 5–12 seconds. It shortens loud transitions and leaves strong endings alone.
+  for up to 5–12 seconds. It shortens loud transitions, leaves strong endings alone, brings the next song in as loud as
+  the last, and lets a song go as an echo when the tempos do not match.
   Off keeps gapless playback.
 - **Only the music:** songs show and play in place of their music videos. When YouTube Music has only the video, talking,
   scenes and silence in it are left out where people marked them. You can switch this off in Settings.
@@ -63,8 +64,8 @@ One 15 MB program with no background service and no open port.
 - **Even volume:** loud songs are turned down, so that you need not reach for the volume. Quiet ones stay as they were
   recorded. You can switch this off in Settings.
 - **Endless play and radio:** when your queue ends, similar songs follow. With AutoMix, Nadavoria listens to the start of
-  up to three of them and moves the first one with a matching beat to the front, unless you save data. **Start radio** in a song's menu plays songs
-  like it. You can switch endless play off in Settings.
+  the next three and plays the one first that fits best by tempo, key, voices and loudness, unless you save data.
+  **Start radio** in a song's menu plays songs like it. You can switch endless play off in Settings.
 - **Likes and playlists:** press the heart of a song, or the plus in the player to put it in a playlist. Each song's menu does
   the same. This needs a sign-in.
 - **Your Spotify, too**, if you sign in to it: its Home, your playlists, albums, artists and liked songs. Show YouTube,
@@ -429,7 +430,8 @@ Keep the resulting `beat-this` folder beside `target/dist/release/nadavoria.exe`
 The regular installer does not include that folder.
 
 Choose **Settings → Song transitions → AutoMix**. The worker is used while the folder is there.
-A local worker analyzes 12 seconds from each track when the next track is prepared, then exits.
+A local worker analyzes the end of one track and the start of the next when that is prepared, then exits. It also hears
+when the last words are over, so that AutoMix neither cuts them off nor waits through a long ending without any.
 Audio stays in memory. AutoMix uses standard signal analysis if the worker is missing, takes too long,
 or cannot find a steady pulse. Rename the folder to compare both methods on the same queue.
 

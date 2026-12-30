@@ -198,6 +198,8 @@ impl Song {
                 && (0.1..=30.0).contains(&o.long)
                 && (0.0..=o.long).contains(&o.turn)
                 && (0.5..=2.0).contains(&o.speed)
+                && (0.0..=2.0).contains(&o.level)
+                && (0.0..=1.0).contains(&o.echo)
         });
         is_id(&self.id)
     }
@@ -405,7 +407,7 @@ mod tests {
             thumb: "https://evil.example/ytimg.com".into(),
             title: "a\u{7}b".into(),
             cuts: vec![(5.0, 1e12)],
-            over: Some(Blend { out: 1.0, into: 0.0, long: 1e9, turn: 0.0, speed: 1.0 }),
+            over: Some(Blend { out: 1.0, into: 0.0, long: 1e9, turn: 0.0, speed: 1.0, level: 0.0, echo: 0.0 }),
             ..song("dQw4w9WgXcQ")
         };
         let Some(Say::About(s)) = hear(Say::About(sly)) else { panic!("the song itself is fine") };

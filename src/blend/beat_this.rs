@@ -54,42 +54,59 @@ impl Audio {
         }
     }
 
-    fn window(mut self, at: f64) -> Option<(Vec<u8>, f64)> {
+    /// The 12 seconds from `at` on, or the last there are, and which second they begin at.
+    fn clip(&self, at: f64) -> Option<(&[u8], f64)> {
         let latest = (self.pcm.len() / 2).checked_sub(SAMPLES)?;
-        let first = ((at * HZ as f64) as usize).min(latest);
-        self.pcm.copy_within(first * 2..(first + SAMPLES) * 2, 0);
-        self.pcm.truncate(2 * SAMPLES);
-        Some((self.pcm, first as f64 / HZ as f64))
+        let first = ((at.max(0.) * HZ as f64) as usize).min(latest);
+        Some((&self.pcm[first * 2..(first + SAMPLES) * 2], first as f64 / HZ as f64))
     }
 }
 
-pub(super) fn apply(
-    end: &mut Sketch,
-    start: &mut Sketch,
-    audio: Audio,
-    next: Audio,
-    cancel: &AtomicBool,
-) -> Option<()> {
+/// Listens to an end: for who sings until its last sound, and for the beat where it is still loud.
+pub(super) fn end(s: &mut Sketch, audio: &Audio, cancel: &AtomicBool) -> Option<()> {
+    let (beats, from) = audio.clip(s.over() - 12.)?;
+    let (_, last) = audio.clip(s.end() - 12.)?;
+    let long = (VOICE * HOP) as f64 / HZ as f64;
+    let clips = 1 + ((last / long) as usize).min(3);
+    let at = last - (clips - 1) as f64 * long;
+    let voices = (0..clips).map(|k| Some(audio.clip(at + k as f64 * long)?.0)).collect::<Option<Vec<_>>>()?;
+    let told = ask(&voices, &[beats], cancel)?;
+    let (sung, scores) = told.split_at(clips * VOICE);
+    (s.voice, s.grid) = (Some(voice(sung, at)), grid(scores, from));
+    Some(())
+}
+
+pub(super) fn start(s: &mut Sketch, audio: &Audio, cancel: &AtomicBool) -> Option<()> {
+    let (clip, at) = audio.clip(s.begun())?;
+    let told = ask(&[clip], &[clip], cancel)?;
+    s.voice = Some(voice(&told[..VOICE], at));
+    s.grid = grid(&told[VOICE..], at);
+    Some(())
+}
+
+fn voice(told: &[u8], at: f64) -> Voice {
+    Voice { at, step: HOP as f64 / HZ as f64, sung: told.iter().map(|v| *v > 0).collect() }
+}
+
+/// What the worker tells of these clips, one after the other.
+fn ask(voices: &[&[u8]], beats: &[&[u8]], cancel: &AtomicBool) -> Option<Vec<u8>> {
     let _guard = BUSY.try_lock().ok()?;
-    let (a, left) = audio.window(end.over() - 12.)?;
-    let (b, right) = next.window(start.begun())?;
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
     let exe = worker()?;
     let mut cmd = Command::new(&exe);
+    cmd.args([voices.len().to_string(), beats.len().to_string()]);
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
     let mut child = cmd.current_dir(exe.parent()?).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().ok()?;
     let mut input = child.stdin.take()?;
     let started = Instant::now();
-    let result = std::thread::Builder::new().name("beat-input".into()).spawn(move || {
-        input.write_all(&a)?;
-        input.write_all(&b)
-    });
+    let clips = [voices, beats].concat().concat();
+    let result = std::thread::Builder::new().name("beat-input".into()).spawn(move || input.write_all(&clips));
     // The complete reply fits in the pipe. Never hold up playback for a late prediction.
     let success = loop {
-        if result.is_err() || cancel.load(Ordering::Relaxed) || started.elapsed() > Duration::from_secs(5) {
+        if result.is_err() || cancel.load(Ordering::Relaxed) || started.elapsed() > Duration::from_secs(10) {
             break false;
         }
         match child.try_wait() {
@@ -104,21 +121,9 @@ pub(super) fn apply(
         return None;
     }
     result.ok()?.join().ok()?.ok()?;
-    let (mut scores, mut voices) = ([0u8; FRAMES * 4], [0u8; VOICE * 2]);
-    let mut output = child.stdout.take()?;
-    output.read_exact(&mut scores).ok()?;
-    output.read_exact(&mut voices).ok()?;
-    end.grid = grid(&scores[..FRAMES * 2], left);
-    start.grid = grid(&scores[FRAMES * 2..], right);
-    let sung = |v: &[u8], at| Voice { at, step: HOP as f64 / HZ as f64, sung: v.iter().map(|v| *v > 0).collect() };
-    end.voice = Some(sung(&voices[..VOICE], left));
-    start.voice = Some(sung(&voices[VOICE..], right));
-    crate::log::line(&format!(
-        "Beat This! {} ms, confident grids {}/2",
-        started.elapsed().as_millis(),
-        usize::from(end.grid.is_some()) + usize::from(start.grid.is_some())
-    ));
-    Some(())
+    let mut told = vec![0; voices.len() * VOICE + beats.len() * FRAMES * 2];
+    child.stdout.take()?.read_exact(&mut told).ok()?;
+    Some(told)
 }
 
 // Fit one steady pulse. In real songs the model skips beats, adds some and falls to half the tempo for a while, so the

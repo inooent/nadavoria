@@ -822,18 +822,22 @@ impl Player {
         }
     }
 
-    /// Listens to the first of the similar songs that follow, and puts the one next whose beats go on from `before`'s.
+    /// Listens to the first of the similar songs that follow, and puts the one next that goes best with the end of
+    /// `before`, which stays in `end`.
     fn smoothest(
         &self,
         before: &Track,
         options: blend::Options,
         generation: u64,
         off: &Arc<AtomicBool>,
-    ) -> Option<(Track, Arc<TrackFile>)> {
+        end: &mut Option<blend::End>,
+    ) -> Option<(Track, Arc<TrackFile>, Option<blend::Blend>)> {
         /// YouTube refuses who asks for many songs in a short time, and then nothing plays.
         const TRIED: usize = 3;
         /// Seconds of `before` that must be left, so that the next song is ready in any case.
-        const TIME: f64 = 45.0;
+        const TIME: f64 = 60.0;
+        /// One that fits this well is taken at once.
+        const FINE: f32 = 0.85;
         if options.fixed || self.resolver.quality() == Quality::DataSaver {
             return None;
         }
@@ -847,44 +851,58 @@ impl Player {
             let ahead = i.queue.ahead(TRIED + 1).into_iter().skip(1);
             ahead.take_while(|t| i.similar.contains(&t.video_id)).collect::<Vec<_>>()
         };
-        let end = self.file(before).ok().filter(|_| songs.len() > 1)?;
-        for (n, song) in songs.into_iter().enumerate() {
+        if songs.len() < 2 {
+            return None;
+        }
+        *end = self.file(before).and_then(|f| blend::end(&f, off)).ok()?;
+        let end = end.as_ref().filter(|e| e.steady())?;
+        let mut best: Option<(f32, Track, Arc<TrackFile>, Option<blend::Blend>)> = None;
+        for song in songs {
             let i = self.lock();
-            if off.load(Relaxed) || i.duration - i.position < TIME {
-                return None;
-            }
+            let late = i.duration - i.position < TIME;
             drop(i);
+            if late {
+                break;
+            }
             if !options.allows(before, &song) {
                 continue;
             }
             let heard = self.found(&song).and_then(|t| {
                 let file = self.file(&t)?;
-                Ok((blend::smooth(&end, &file, off)?, t, file))
+                Ok((blend::start(&file, off)?, t, file))
             });
-            let (song, file) = match heard {
-                Ok((Some(true), song, file)) => (song, file),
-                Ok((Some(false), ..)) => continue,
-                Ok((None, ..)) => return None,
+            let (start, song, file) = match heard {
+                Ok((Some(start), song, file)) => (start, song, file),
+                Ok((None, ..)) => continue,
                 Err(Error::Cancelled) => return None,
                 Err(e) => {
                     log::line(&format!("{}: not listened to: {e}", song.video_id));
-                    return None;
+                    break;
                 }
             };
-            let mut i = self.lock();
-            let place = i.queue.find(&song.video_id)?;
-            let u = i.upcoming.as_mut().filter(|u| u.generation == generation)?;
-            u.id = song.video_id.clone();
-            if n > 0 {
-                i.queue.remove(place);
-                i.queue.play_next(song.clone());
-                i.queue_version += 1;
+            let Some(fits) = end.fits(&start) else { continue };
+            log::line(&format!("{}: fits {:.0} %", song.video_id, fits * 100.0));
+            if best.as_ref().is_none_or(|b| fits > b.0) {
+                best = Some((fits, song, file, end.over_to(&start, options)));
             }
-            drop(i);
-            (self.changed)();
-            return Some((song, file));
+            if fits >= FINE {
+                break;
+            }
         }
-        None
+        let (_, song, file, how) = best.filter(|_| !off.load(Relaxed))?;
+        let mut i = self.lock();
+        let place = i.queue.find(&song.video_id)?;
+        let first = i.queue.peek_next().is_some_and(|t| t.video_id == song.video_id);
+        let u = i.upcoming.as_mut().filter(|u| u.generation == generation)?;
+        u.id = song.video_id.clone();
+        if !first {
+            i.queue.remove(place);
+            i.queue.play_next(song.clone());
+            i.queue_version += 1;
+        }
+        drop(i);
+        (self.changed)();
+        Some((song, file, how))
     }
 
     /// Prepares the track that follows, as far as it is time for it.
@@ -921,7 +939,9 @@ impl Player {
             u.fetching = true;
             worker("next", move || {
                 // Its file is kept until it is asked for again.
-                let better = before.as_ref().and_then(|(b, options)| me.smoothest(b, *options, generation, &off));
+                let mut end = None;
+                let better =
+                    before.as_ref().and_then(|(b, options)| me.smoothest(b, *options, generation, &off, &mut end));
                 let next = better.as_ref().map_or(next, |b| b.0.clone());
                 match me.found(&next).and_then(|t| me.file(&t)) {
                     Ok(file) => {
@@ -936,7 +956,10 @@ impl Player {
                         drop(i);
                         let Some((before, options)) = before.filter(|_| !off.load(Relaxed)) else { return };
                         // Without one, the songs follow each other without a gap.
-                        let how = me.file(&before).and_then(|b| blend::between(&b, &file, &off, options));
+                        let how = match better.and_then(|b| b.2) {
+                            Some(how) => Ok(Some(how)),
+                            None => me.file(&before).and_then(|b| blend::between(&b, &file, &off, options, end)),
+                        };
                         let i = me.lock();
                         match how {
                             _ if !waits(&i) => {}
