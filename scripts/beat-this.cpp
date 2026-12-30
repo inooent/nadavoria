@@ -90,28 +90,24 @@ int main(int argc, char **argv) try {
     Model weights(L"beat_this_small0.ort");
     Ort::Session net(env, weights.data, weights.size, opts);
     const char *outputs[] = {"beat_logits", "downbeat_logits"};
-    // Four seconds retain the beat pattern while bounding the attention buffers.
-    constexpr int chunk = 200;
-    static_assert(frames % chunk == 0);
-    const int64_t shape[] = {1, chunk, 128};
+    // In one piece: with less around it the model loses the beat more often.
+    const int64_t shape[] = {1, frames, 128};
     for (auto &f : features) {
-        for (int base = 0; base < frames; base += chunk) {
-            auto x = Ort::Value::CreateTensor<float>(cpu, f.data() + base * 128, chunk * 128, shape, 3);
-            auto y = net.Run(Ort::RunOptions{nullptr}, &mel, &x, 1, outputs, 2);
-            unsigned char result[chunk][2];
-            for (int ch = 0; ch < 2; ch++) {
-                if (y[ch].GetTensorTypeAndShapeInfo().GetElementCount() != chunk)
+        auto x = Ort::Value::CreateTensor<float>(cpu, f.data(), f.size(), shape, 3);
+        auto y = net.Run(Ort::RunOptions{nullptr}, &mel, &x, 1, outputs, 2);
+        unsigned char result[frames][2];
+        for (int ch = 0; ch < 2; ch++) {
+            if (y[ch].GetTensorTypeAndShapeInfo().GetElementCount() != frames)
+                return 4;
+            auto scores = y[ch].GetTensorData<float>();
+            for (int i = 0; i < frames; i++) {
+                if (!std::isfinite(scores[i]))
                     return 4;
-                auto scores = y[ch].GetTensorData<float>();
-                for (int i = 0; i < chunk; i++) {
-                    if (!std::isfinite(scores[i]))
-                        return 4;
-                    result[i][ch] = static_cast<unsigned char>(255.f / (1.f + std::exp(-scores[i])) + .5f);
-                }
+                result[i][ch] = static_cast<unsigned char>(255.f / (1.f + std::exp(-scores[i])) + .5f);
             }
-            if (fwrite(result, 1, sizeof(result), stdout) != sizeof(result))
-                return 5;
         }
+        if (fwrite(result, 1, sizeof(result), stdout) != sizeof(result))
+            return 5;
     }
     return 0;
 } catch (const std::exception &e) {
