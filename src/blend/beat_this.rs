@@ -113,58 +113,64 @@ pub(super) fn apply(
     Some(())
 }
 
-// Regress a steady pulse, leaving irregular or weak predictions to the signal tracker.
+// Fit one steady pulse. In real songs the model skips beats, adds some and falls to half the tempo for a while, so the
+// pulse must explain most of what it found, not all of it. What fits worse is left to the signal tracker.
 fn grid(scores: &[u8], offset: f64) -> Option<(Beat, Option<Beat>)> {
     let frames = scores.as_chunks::<2>().0;
     let peaks: Vec<_> = frames
         .iter()
         .enumerate()
         .filter(|&(i, p)| {
-            p[0] >= 128
+            p[0] >= 90
                 && frames[i.saturating_sub(4)..i].iter().all(|v| v[0] < p[0])
                 && frames[i + 1..(i + 5).min(frames.len())].iter().all(|v| v[0] <= p[0])
         })
-        .map(|(i, _)| i)
+        .map(|(i, _)| i as f64)
         .collect();
+    let (from, to) = (*peaks.first()?, *peaks.last()?);
     if peaks.len() < 8 {
         return None;
     }
-    let mut gaps: Vec<_> = peaks.windows(2).map(|p| p[1] - p[0]).collect();
-    let middle = gaps.len() / 2;
-    let interval = *gaps.select_nth_unstable(middle).1 as f64;
-    if !(15.0..=50.).contains(&interval) {
-        return None;
-    }
-    // Allow a missed beat at a chunk boundary without shifting every later downbeat.
-    let mut indices = vec![0usize];
-    for p in peaks.windows(2) {
-        let gap = (p[1] - p[0]) as f64 / interval;
-        if !(0.65..=2.35).contains(&gap) {
-            return None;
+    // The beats of a pulse through one peak, numbered from there, and how far each is from where it should be.
+    let hits = |period: f64, anchor: f64| {
+        peaks.iter().filter_map(move |&k| {
+            let n = ((k - anchor) / period).round();
+            let off = (k - anchor - n * period).abs();
+            (off < 2.5).then_some((n, k, off))
+        })
+    };
+    let mut best = (0., 0., 0.);
+    for period in (150..=500).map(|p| p as f64 / 10.) {
+        let beats = ((to - from) / period).round() + 1.;
+        for &anchor in &peaks {
+            let (count, off) = hits(period, anchor).fold((0., 0.), |(n, sum), (.., off)| (n + 1., sum + off));
+            // Both a beat without a peak and a peak off the beat count against it.
+            let fit = 2. * count / (beats + peaks.len() as f64);
+            let score = fit - 0.02 * off / count;
+            if fit >= 0.7 && score > best.0 {
+                best = (score, period, anchor);
+            }
         }
-        indices.push(indices.last()? + gap.round() as usize);
     }
-    if *indices.last()? + 1 > peaks.len() * 5 / 4 {
+    let (score, period, anchor) = best;
+    let found: Vec<_> = hits(period, anchor).map(|(n, k, _)| (n, k)).collect();
+    if score == 0. || found.len() < 8 || found.last()?.1 - found[0].1 < FRAMES as f64 / 2. {
         return None;
     }
-    let n = peaks.len() as f64;
-    let center = indices.iter().sum::<usize>() as f64 / n;
-    let avg = peaks.iter().sum::<usize>() as f64 / n;
-    let slope = indices.iter().zip(&peaks).map(|(&i, &k)| (i as f64 - center) * (k as f64 - avg)).sum::<f64>()
-        / indices.iter().map(|&i| (i as f64 - center).powi(2)).sum::<f64>();
+    let n = found.len() as f64;
+    let center = found.iter().map(|f| f.0).sum::<f64>() / n;
+    let avg = found.iter().map(|f| f.1).sum::<f64>() / n;
+    let slope = found.iter().map(|(i, k)| (i - center) * (k - avg)).sum::<f64>()
+        / found.iter().map(|(i, _)| (i - center).powi(2)).sum::<f64>();
     let first = avg - center * slope;
-    if !(15.0..=50.).contains(&slope)
-        || indices.iter().zip(&peaks).any(|(&i, &k)| (k as f64 - first - i as f64 * slope).abs() > 2.5)
-    {
-        return None;
-    }
     let beat = Beat { period: slope / 50., first: offset + first / 50., sure: SURE };
     let mut strength = [0.; 4];
     let mut counts = [0usize; 4];
-    for (&i, &k) in indices.iter().zip(&peaks) {
+    for (i, k) in found {
+        let (i, k) = ((i as i64).rem_euclid(4) as usize, k as usize);
         let peak = frames[k.saturating_sub(2)..(k + 3).min(frames.len())].iter().map(|p| p[1]).max()?;
-        strength[i % 4] += peak as f64;
-        counts[i % 4] += 1;
+        strength[i] += peak as f64;
+        counts[i] += 1;
     }
     for (value, count) in strength.iter_mut().zip(counts) {
         *value /= count.max(1) as f64;
@@ -187,17 +193,50 @@ mod tests {
         for i in 0..24 {
             frames[2 * (10 + 25 * i)] = 220;
         }
+        let near = |b: Beat, period: f64, at: f64| {
+            assert!((b.period - period).abs() < 0.01 && (b.after(at - period / 2.) - at).abs() < 0.03, "{b:?}");
+        };
         let (beat, bar) = grid(&frames, 1.).unwrap();
-        assert_eq!((beat.period, beat.first), (0.5, 1.2));
+        near(beat, 0.5, 1.2);
         assert!(bar.is_none());
         for i in (2..24).step_by(4) {
             frames[2 * (10 + 25 * i) + 1] = 255
         }
-        let bar = grid(&frames, 1.).unwrap().1.unwrap();
-        assert_eq!((bar.first, bar.period), (2.2, 2.));
-        frames[2 * (10 + 25 * 5)] = 0;
-        assert!((grid(&frames, 1.).unwrap().0.period - 0.5).abs() < 1e-9);
+        near(grid(&frames, 1.).unwrap().1.unwrap(), 2., 2.2);
+        // Half the tempo for four seconds, and a beat that is not there.
+        for i in [9, 11, 13, 15] {
+            frames[2 * (10 + 25 * i)] = 0;
+        }
         frames[2 * (10 + 25 * 5 + 8)] = 255;
-        assert!(grid(&frames, 1.).is_none());
+        let (beat, bar) = grid(&frames, 1.).unwrap();
+        near(beat, 0.5, 1.2);
+        near(bar.unwrap(), 2., 2.2);
+    }
+
+    #[test]
+    fn no_grid_without_a_steady_pulse() {
+        let mut seed = 1u32;
+        for _ in 0..50 {
+            let (mut frames, mut at) = ([0; FRAMES * 2], 0);
+            while at < FRAMES {
+                frames[2 * at] = 220;
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                at += 10 + (seed >> 16) as usize % 40;
+            }
+            assert!(grid(&frames, 0.).is_none());
+        }
+        // A tempo that drifts from 120 to 80.
+        let (mut frames, mut at) = ([0; FRAMES * 2], 0.);
+        while at < FRAMES as f64 {
+            frames[2 * at as usize] = 220;
+            at += 25. + at / 48.;
+        }
+        assert!(grid(&frames, 0.).is_none());
+        // A pulse that stops after four seconds.
+        let mut frames = [0; FRAMES * 2];
+        for i in 0..10 {
+            frames[2 * 20 * i] = 220;
+        }
+        assert!(grid(&frames, 0.).is_none());
     }
 }
