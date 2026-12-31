@@ -2282,9 +2282,11 @@ dependencies = [
  "android-build",
  "i-slint-common",
  "i-slint-core",
+ "i-slint-renderer-skia",
  "i-slint-renderer-software",
  "jni",
  "ndk",
+ "raw-window-handle",
 ]
 
 [[package]]
