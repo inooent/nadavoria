@@ -2193,6 +2193,7 @@ impl Ui {
         p.set_shows(s.shows as i32);
         p.set_discord(s.discord);
         p.set_discord_names_app(s.discord_names_app);
+        p.set_discord_room(s.discord_room);
         p.set_look_for_updates(s.look_for_updates);
         p.set_limit_mb(s.cache_limit_mb as i32);
         p.set_used(format_size(self.app.cache.used()).into());

@@ -5,6 +5,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     sync::{
         Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering::Relaxed},
         mpsc::{Receiver, RecvTimeoutError, Sender, channel},
     },
     time::Duration,
@@ -74,6 +75,8 @@ pub struct View {
     pub people: Vec<Person>,
     /// Friends may skip and seek.
     pub free: bool,
+    /// Discord may name the host.
+    pub named: bool,
     /// What plays there, before joining.
     pub song: Option<Song>,
     /// Why there is no room.
@@ -92,6 +95,8 @@ enum Order {
     /// The app ends.
     Quit(Sender<()>),
     Free(bool),
+    /// `Room::named` changed.
+    Named,
     Remove(u16),
     Undo,
     KeepAdded,
@@ -105,6 +110,8 @@ pub struct Room {
     view: Mutex<View>,
     /// The way to the room's thread. The number is another one for each: an older thread is on its way out.
     to: Mutex<(u64, Option<Sender<Order>>)>,
+    /// Discord may name this one as the host. It is about the person, so it outlasts a room.
+    named: AtomicBool,
     changed: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -117,7 +124,15 @@ impl Room {
     }
 
     fn at(url: String, http: Arc<Http>, player: Arc<Player>, changed: Box<dyn Fn() + Send + Sync>) -> Arc<Room> {
-        Arc::new(Room { http, url, player, view: Mutex::default(), to: Mutex::default(), changed })
+        Arc::new(Room {
+            http,
+            url,
+            player,
+            view: Mutex::default(),
+            to: Mutex::default(),
+            named: AtomicBool::new(false),
+            changed,
+        })
     }
 
     pub fn view(&self) -> View {
@@ -189,6 +204,11 @@ impl Room {
 
     pub fn set_free(&self, on: bool) {
         self.order(Order::Free(on));
+    }
+
+    pub fn set_named(&self, on: bool) {
+        self.named.store(on, Relaxed);
+        self.order(Order::Named);
     }
 
     pub fn remove(&self, friend: u16) {
@@ -584,7 +604,7 @@ impl Work {
         let me = Person { n: 0, name: self.name.clone(), how: h.how };
         let friend = |(n, g): (&u16, &Guest)| Some(Person { n: *n, name: g.name.clone()?, how: g.how });
         let people = std::iter::once(me).chain(h.friends.iter().filter_map(friend)).take(PEOPLE).collect();
-        Say::People { code: self.code.clone(), free: h.free, people }
+        Say::People { code: self.code.clone(), free: h.free, named: self.room.named.load(Relaxed), people }
     }
 
     /// Tells the friends what plays and what follows, when that is no longer what they know.
@@ -617,9 +637,9 @@ impl Work {
         if people {
             let what = self.people();
             self.tell(0, &what);
-            if let Say::People { people, free, .. } = what {
+            if let Say::People { people, free, named, .. } = what {
                 self.news(&people);
-                (self.shown.people, self.shown.free) = (people, free);
+                (self.shown.people, self.shown.free, self.shown.named) = (people, free, named);
             }
         }
     }
@@ -726,7 +746,7 @@ impl Work {
                 self.room.player.room_about(song);
             }
             Say::Now { list, song, place } if list == f.list && song < f.songs.len() => f.now = Some((song, place)),
-            Say::People { code, free, people } => {
+            Say::People { code, free, named, people } => {
                 self.code = code;
                 self.room.player.room_rules(&people[0].name, free);
                 if f.joined {
@@ -734,7 +754,7 @@ impl Work {
                 } else {
                     self.shown.phase = Phase::Found;
                 }
-                (self.shown.people, self.shown.free) = (people, free);
+                (self.shown.people, self.shown.free, self.shown.named) = (people, free, named);
             }
             Say::Out => return Err(End("You are not in the room any more. Your own queue is back.")),
             Say::Over => return Err(End("The room ended. Your own queue is back.")),
@@ -852,6 +872,11 @@ impl Work {
                 if let Role::Host(h) = &mut self.role {
                     (h.free, h.people_at) = (on, Some(now_us()));
                     self.shown.free = on;
+                }
+            }
+            Order::Named => {
+                if let Role::Host(h) = &mut self.role {
+                    h.people_at = Some(now_us());
                 }
             }
             Order::Remove(n) => {
@@ -1079,6 +1104,9 @@ mod tests {
         rafi.rig.p.play_all(many("cde"), 0);
         let sinta = App::friend(&pipe, "xy", &rafi, "Sinta");
         sinta.in_step(&rafi, "Sinta");
+        assert!(!sinta.room.view().named, "not before the host says so");
+        rafi.room.set_named(true);
+        wait_for("the word", || sinta.room.view().named && rafi.room.view().named);
         let dewi = App::friend(&pipe, "z", &rafi, "Sinta");
         dewi.in_step(&rafi, "Sinta 2");
         rafi.room.quit();
@@ -1087,6 +1115,7 @@ mod tests {
         assert_ne!(sinta.plays(), "");
         wait_for("everybody", || sinta.room.view().people.len() == 2);
         dewi.in_step(&sinta, "Sinta 2");
+        assert!(!dewi.room.view().named && !sinta.room.view().named, "the new host has a say of her own");
         assert_eq!(sinta.rig.p.saved().queue.items().len(), 2, "her own waits still");
         // And the room is hers to end.
         sinta.rig.p.next();

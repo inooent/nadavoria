@@ -97,10 +97,13 @@ pub enum Say {
     },
     /// What the host found out about a song of the list since.
     About(Song),
-    /// Everybody, the host first. `free`: friends may skip and seek.
+    /// Everybody, the host first. `free`: friends may skip and seek. `named`: their Discord may name the host, which
+    /// an app that does not say so has not allowed.
     People {
         code: String,
         free: bool,
+        #[serde(default)]
+        named: bool,
         people: Vec<Person>,
     },
     Now {
@@ -399,7 +402,7 @@ mod tests {
             Say::Songs { list: 0, songs: vec![song("../../etc")] },
             Say::Wish(Wish::Add(vec![song("spotify:track:0000000000000000000000")])),
             Say::Wish(Wish::Seek(-5.0)),
-            Say::People { code: String::new(), free: true, people: vec![] },
+            Say::People { code: String::new(), free: true, named: true, people: vec![] },
         ] {
             assert_eq!(hear(odd.clone()), None, "{odd:?}");
         }
@@ -412,6 +415,12 @@ mod tests {
         };
         let Some(Say::About(s)) = hear(Say::About(sly)) else { panic!("the song itself is fine") };
         assert_eq!((s.thumb.as_str(), s.title.as_str(), s.cuts.len(), s.over), ("", "ab", 0, None));
+    }
+
+    #[test]
+    fn a_host_that_says_nothing_of_its_name_keeps_it() {
+        let old = r#"{"People":{"code":"K7P2MX","free":true,"people":[{"n":0,"name":"Rafi","how":"InStep"}]}}"#;
+        assert!(matches!(serde_json::from_str(old), Ok(Say::People { named: false, free: true, .. })));
     }
 
     #[test]

@@ -509,6 +509,13 @@ export component RoomContent inherits VerticalLayout {
             on: Together.free;
             clicked => { Together.set-free(!Together.free); }
         }
+        if Together.leads: Switch {
+            min-height: root.tall;
+            text: "Show my name on Discord";
+            note: "On your friends’ profiles, too.";
+            on: Together.named;
+            clicked => { Together.set-named(!Together.named); }
+        }
         if !Together.leads: Said {
             text: (Together.free ? "You can skip and seek for everyone. " : Together.host + " picks the music. ")
                 + "Play a song to add it for everyone. Pausing pauses only you.";

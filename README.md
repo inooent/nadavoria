@@ -55,7 +55,8 @@ One 20 MB program with no background service and no open port.
 - **Windows integration**: media keys, the media flyout, a tray icon, and control by keyboard throughout.
 - **Discord Rich Presence**, if you switch it on: your profile shows the song, artist, album, cover and progress,
   with the Nadavoria logo and a "Get Nadavoria" button that leads here. The short status under your name is the song, or
-  Nadavoria if you prefer.
+  Nadavoria if you prefer. With another switch, it also shows when you listen with friends, and how
+  many of you there are; the host's name shows only if the host allows it.
 - **Updates itself** when you say so: it tells you when a new version is out, and one click puts it in place.
 - **Your month in lights**: when a month ends, its Afterglow shows your top genre, artist, album and song, how long you
   listened, and what you may not have noticed. Every song you played is a light, and they fly from one picture to the
@@ -340,7 +341,8 @@ Nadavoria has no telemetry. It contacts:
   it there, too.
 - **Discord**, only if you switch on **Settings → Discord → Show what you play**. The Discord app on your PC
   receives the title, artist, album, times, and the public addresses of the cover and the song's page, and shows them on
-  your profile until you pause or quit.
+  your profile until you pause or quit. With **Show when you listen with friends** on, it also receives how many people are in
+  your room, and the host's name if the host switched on **Show my name on Discord** in the room. It never receives the room's code.
 - **rooms.fireis.my.id**, only while you look for a room or are in one. This server connects the apps of a room. It sees
   the room's code, the internet addresses of those in it, and how much is sent and when. The names, songs and queue are
   encrypted between the apps, and it keeps no record of them. The host's app sends each song's title and video ID to the friends;

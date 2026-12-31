@@ -539,6 +539,12 @@ export component SettingsView inherits Scroll {
                 on: Prefs.discord;
                 clicked => { Backend.set-discord(!Prefs.discord); }
             }
+            if Prefs.discord: Switch {
+                text: "Show when you listen with friends";
+                note: "Others also see how many of you there are, and the host’s name if the host allows it.";
+                on: Prefs.discord-room;
+                clicked => { Backend.set-discord-room(!Prefs.discord-room); }
+            }
             if Prefs.discord: VerticalLayout {
                 spacing: 10px;
                 VerticalLayout {

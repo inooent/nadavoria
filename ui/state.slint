@@ -145,6 +145,8 @@ export global Prefs {
     in property <bool> discord;
     // The short status there is the app, not the song.
     in property <bool> discord-names-app;
+    // It tells of the room, too.
+    in property <bool> discord-room;
     in property <bool> look-for-updates;
     in property <int> limit-mb;
     in property <string> used;
@@ -275,6 +277,8 @@ export global Together {
     in property <bool> guest;
     in property <bool> bound;
     in property <bool> free;
+    // Discord may name the host.
+    in property <bool> named;
     in property <string> host;
     // As people write it, and the link with it.
     in property <string> code;
@@ -309,6 +313,7 @@ export global Together {
     // The panel was closed, or went back.
     callback shut();
     callback set-free(bool);
+    callback set-named(bool);
     callback remove(int);
     callback share();
     callback undo();
@@ -447,6 +452,7 @@ export global Backend {
     callback set-skip(bool);
     callback set-discord(bool);
     callback set-discord-names-app(bool);
+    callback set-discord-room(bool);
     callback set-look-for-updates(bool);
     callback look-for-update();
     callback update();

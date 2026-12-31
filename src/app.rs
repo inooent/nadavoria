@@ -81,8 +81,9 @@ pub fn start(paths: Paths) -> Result<()> {
     let _ = player.finder.set(Box::new(move |t| finder.find(t)));
     let spotify = Spotify::open(&paths.data);
     let genres = Genres::open(paths.data.join("genres.json"));
-    let settings = settings.into();
     let room = Room::new(http.clone(), player.clone(), Box::new(ui::player_changed));
+    room.set_named(settings.room_named);
+    let settings = settings.into();
     os::heard::keep_invites(&paths.data);
     ui::run(Arc::new(App {
         player,

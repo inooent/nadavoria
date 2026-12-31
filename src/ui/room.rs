@@ -74,6 +74,10 @@ impl Ui {
             ui.show_player();
         });
         on!(on_set_free, |ui, on| ui.app.room.set_free(on));
+        on!(on_set_named, |ui, on| {
+            ui.change(|s| s.room_named = on);
+            ui.app.room.set_named(on);
+        });
         on!(on_remove, |ui, n| ui.app.room.remove(n as u16));
         on!(on_share, |ui| os::share(&format!("Listen with me on Nadavoria: {}", invite(&ui.app.room.view().code))));
         on!(on_undo, |ui| ui.app.room.undo());
@@ -151,6 +155,7 @@ impl Ui {
         });
         t.set_leads(v.leads);
         t.set_free(v.free);
+        t.set_named(v.named);
         t.set_host(v.people.first().map(|p| p.name.as_str()).unwrap_or_default().into());
         t.set_code(written(&v.code).into());
         t.set_invite(invite(&v.code).into());

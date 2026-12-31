@@ -11,7 +11,12 @@ use std::{
 
 use serde_json::{Value, json};
 
-use crate::{log, player::Snapshot, ui::images::sized};
+use crate::{
+    log,
+    player::Snapshot,
+    room::live::{Phase, View},
+    ui::images::sized,
+};
 
 /// Names Nadavoria to Discord. Public.
 const APP_ID: &str = "1586317167584874508";
@@ -49,17 +54,27 @@ unsafe extern "system" {
     ) -> i32;
 }
 
+/// What Discord was told last, so unchanged ticks cost nothing.
+struct Told {
+    id: String,
+    length: u64,
+    began: u64,
+    names_app: bool,
+    room: Option<(String, usize)>,
+}
+
 /// Shows songs until it is dropped, which clears the profile.
 pub struct Discord {
     tell: Sender<Option<Value>>,
     /// The short status under the user's name is the app, not the song.
     pub names_app: bool,
-    /// The song told last, its length, when it began, and `names_app` then.
-    told: Option<(String, u64, u64, bool)>,
+    /// It may tell of the room that this one is in.
+    pub tells_room: bool,
+    told: Option<Told>,
 }
 
 impl Discord {
-    pub fn start(names_app: bool) -> Discord {
+    pub fn start(names_app: bool, tells_room: bool) -> Discord {
         let (tell, songs) = channel();
         let spawned = std::thread::Builder::new()
             .name("discord".into())
@@ -68,18 +83,18 @@ impl Discord {
         if let Err(e) = spawned {
             log::line(&format!("no thread for discord: {e}"));
         }
-        Discord { tell, names_app, told: None }
+        Discord { tell, names_app, tells_room, told: None }
     }
 
     /// Cheap when nothing changed, as it comes with every move of the position.
-    pub fn show(&mut self, s: &Snapshot) {
+    pub fn show(&mut self, s: &Snapshot, v: &View) {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
-        if let Some(song) = self.news(s, now) {
+        if let Some(song) = self.news(s, v, now) {
             let _ = self.tell.send(song);
         }
     }
 
-    fn news(&mut self, s: &Snapshot, now_ms: u64) -> Option<Option<Value>> {
+    fn news(&mut self, s: &Snapshot, v: &View, now_ms: u64) -> Option<Option<Value>> {
         let Some(t) = s.track.as_ref().filter(|_| s.playing) else {
             return self.told.take().map(|_| None);
         };
@@ -89,16 +104,21 @@ impl Discord {
         }
         let began = now_ms.saturating_sub((s.position_s * 1000.0) as u64);
         let length = if s.live { 0 } else { (s.duration_s * 1000.0) as u64 };
-        if let Some((id, was, at, named)) = &self.told
-            && *id == t.video_id
-            && *named == self.names_app
-            && was.abs_diff(length) < 1000
+        let room = (self.tells_room && v.phase == Phase::In).then(|| {
+            let host = v.people.first().filter(|_| v.named).map(|p| p.name.clone()).unwrap_or_default();
+            (host, v.people.len().max(1))
+        });
+        if let Some(was) = &self.told
+            && was.id == t.video_id
+            && was.names_app == self.names_app
+            && was.room == room
+            && was.length.abs_diff(length) < 1000
             // The clock stands while it waits for bytes; it is set right once, after that.
-            && (length == 0 || s.buffering || at.abs_diff(began) <= DRIFT_MS)
+            && (length == 0 || s.buffering || was.began.abs_diff(began) <= DRIFT_MS)
         {
             return None;
         }
-        self.told = Some((t.video_id.clone(), length, began, self.names_app));
+        self.told = Some(Told { id: t.video_id.clone(), length, began, names_app: self.names_app, room: room.clone() });
         let mut a = json!({
             "type": 2,
             // 0 is the app's name, 2 the details.
@@ -116,14 +136,66 @@ impl Discord {
             a["timestamps"] = json!({ "start": began, "end": began + length });
         }
         let cover = sized(&t.thumb, 512);
-        if cover.starts_with("https://") && cover.len() <= MOST_URL {
+        let has_cover = cover.starts_with("https://") && cover.len() <= MOST_URL;
+        if has_cover {
             a["assets"]["large_image"] = cover.into();
-            if !t.album.is_empty() {
+            if let Some((host, people)) = &room {
+                a["assets"]["large_text"] = text(&room_label(host, *people)).into();
+            } else if !t.album.is_empty() {
                 a["assets"]["large_text"] = text(&t.album).into();
             }
+        } else if let Some((host, people)) = &room {
+            // Without a cover Discord hides `large_text`, so fall back to `state`.
+            let in_room = room_label(host, *people);
+            a["state"] = if t.artist.trim().is_empty() {
+                text(&in_room)
+            } else {
+                with_suffix(&t.artist, &format!(" · {in_room}"))
+            }
+            .into();
         }
         Some(Some(a))
     }
+}
+
+/// Describes the room by its host and how many friends joined, without exposing the code.
+fn room_label(host: &str, people: usize) -> String {
+    let host = host.trim();
+    let others = people.saturating_sub(1);
+    if host.is_empty() {
+        return match others {
+            0 => "Listening together".into(),
+            1 => "Listening together · +1 person".into(),
+            n => format!("Listening together · +{n} people"),
+        };
+    }
+    match others {
+        0 => format!("In {host}'s room"),
+        1 => format!("In {host}'s room · +1 person"),
+        n => format!("In {host}'s room · +{n} people"),
+    }
+}
+
+/// Keeps `tail` whole while trimming `head` if the two together exceed Discord's limit.
+fn with_suffix(head: &str, tail: &str) -> String {
+    let head = head.trim();
+    if head.is_empty() {
+        return text(tail);
+    }
+    let tail_len = tail.encode_utf16().count();
+    if head.encode_utf16().count() + tail_len <= MOST_TEXT {
+        return format!("{head}{tail}");
+    }
+    let room = MOST_TEXT.saturating_sub(tail_len + 1);
+    let mut long = 0;
+    let kept: String = head
+        .chars()
+        .take_while(|c| {
+            long += c.len_utf16();
+            long <= room
+        })
+        .collect();
+    format!("{kept}…{tail}")
 }
 
 /// As long as Discord wants it, counted as it counts: in UTF-16.
@@ -380,13 +452,14 @@ mod tests {
         };
         let s =
             Snapshot { track: Some(track), playing: true, position_s: 10.0, duration_s: 200.0, ..Snapshot::default() };
-        (Discord { tell: channel().0, names_app: false, told: None }, s)
+        (Discord { tell: channel().0, names_app: false, tells_room: true, told: None }, s)
     }
 
     #[test]
     fn a_song_is_told_whole() {
         let (mut d, s) = playing();
-        let told = d.news(&s, 1_000_000).unwrap().unwrap();
+        let no_room = View::default();
+        let told = d.news(&s, &no_room, 1_000_000).unwrap().unwrap();
         let want = json!({
             "type": 2,
             "status_display_type": 2,
@@ -406,7 +479,7 @@ mod tests {
         assert_eq!(told, want);
         let bare = Track { video_id: "live".into(), title: "x".into(), ..Track::default() };
         let live = Snapshot { track: Some(bare), live: true, ..s };
-        let told = d.news(&live, 1_000_000).unwrap().unwrap();
+        let told = d.news(&live, &no_room, 1_000_000).unwrap().unwrap();
         assert!(
             told["state"].is_null() && told["timestamps"].is_null() && told["assets"]["large_image"].is_null(),
             "{told}"
@@ -416,25 +489,102 @@ mod tests {
     #[test]
     fn only_changes_are_told() {
         let (mut d, mut s) = playing();
-        assert!(d.news(&s, 1_000_000).is_some());
+        let no_room = View::default();
+        assert!(d.news(&s, &no_room, 1_000_000).is_some());
         s.position_s = 15.0;
-        assert!(d.news(&s, 1_005_500).is_none(), "it just goes on");
+        assert!(d.news(&s, &no_room, 1_005_500).is_none(), "it just goes on");
         s.buffering = true;
-        assert!(d.news(&s, 1_020_000).is_none());
+        assert!(d.news(&s, &no_room, 1_020_000).is_none());
         s.buffering = false;
-        assert!(d.news(&s, 1_020_000).is_some(), "it waited");
+        assert!(d.news(&s, &no_room, 1_020_000).is_some(), "it waited");
         s.position_s = 100.0;
-        assert!(d.news(&s, 1_020_000).is_some(), "a seek");
+        assert!(d.news(&s, &no_room, 1_020_000).is_some(), "a seek");
         d.names_app = true;
-        assert_eq!(d.news(&s, 1_020_000).unwrap().unwrap()["status_display_type"], 0);
-        assert!(d.news(&s, 1_020_000).is_none());
+        assert_eq!(d.news(&s, &no_room, 1_020_000).unwrap().unwrap()["status_display_type"], 0);
+        assert!(d.news(&s, &no_room, 1_020_000).is_none());
         s.playing = false;
-        assert_eq!(d.news(&s, 1_020_000), Some(None));
-        assert_eq!(d.news(&s, 1_030_000), None);
+        assert_eq!(d.news(&s, &no_room, 1_020_000), Some(None));
+        assert_eq!(d.news(&s, &no_room, 1_030_000), None);
         s.playing = true;
-        assert!(d.news(&s, 1_040_000).is_some());
+        assert!(d.news(&s, &no_room, 1_040_000).is_some());
         s.track = None;
-        assert_eq!(d.news(&s, 1_040_000), Some(None));
+        assert_eq!(d.news(&s, &no_room, 1_040_000), Some(None));
+    }
+
+    #[test]
+    fn a_room_shows_only_as_far_as_both_want() {
+        use crate::room::say::Person;
+
+        let (mut d, s) = playing();
+        let person = |n, name: &str| Person { n, name: name.into(), ..Person::default() };
+        let mut v = View { phase: Phase::In, people: vec![person(0, "Muza"), person(1, "Sinta")], ..View::default() };
+        let told = d.news(&s, &v, 1_000_000).unwrap().unwrap();
+        assert!(!told.to_string().contains("Muza"), "the host has not allowed it: {told}");
+        assert_eq!(told["assets"]["large_text"], "Listening together · +1 person");
+        v.named = true;
+        let told = d.news(&s, &v, 1_000_000).unwrap().unwrap();
+        assert_eq!(told["assets"]["large_text"], "In Muza's room · +1 person");
+        d.tells_room = false;
+        let told = d.news(&s, &v, 1_000_000).unwrap().unwrap();
+        assert_eq!((&told["state"], &told["assets"]["large_text"]), (&json!("Tulus"), &json!("Manusia")));
+        v.people.pop();
+        assert!(d.news(&s, &v, 1_000_000).is_none(), "what is not told is no news");
+    }
+
+    #[test]
+    fn a_room_shows_host_and_listener_count() {
+        use crate::room::say::Person;
+
+        let (mut d, mut s) = playing();
+        let person = |n, name: &str| Person { n, name: name.into(), ..Person::default() };
+        let mut v =
+            View { phase: Phase::Found, code: "K7P2MX".into(), people: vec![person(0, "Muza")], ..View::default() };
+        // Looking at a room before joining does not show it on Discord.
+        let told = d.news(&s, &v, 1_000_000).unwrap().unwrap();
+        assert_eq!(told["state"], "Tulus");
+        assert_eq!(told["assets"]["large_text"], "Manusia");
+
+        v.named = true;
+        // Joining the room puts the room status on the 3rd line, keeping artist uncluttered.
+        v.phase = Phase::In;
+        let told = d.news(&s, &v, 1_000_000).unwrap().unwrap();
+        assert_eq!(told["state"], "Tulus");
+        assert_eq!(told["assets"]["large_text"], "In Muza's room");
+        assert!(told["party"].is_null());
+        assert_eq!(told["buttons"], json!([{ "label": "Get Nadavoria", "url": HOME }]));
+        // Unchanged room does not re-send.
+        assert!(d.news(&s, &v, 1_000_000).is_none());
+
+        // One friend joins: +1 person.
+        v.people.push(person(1, "Sinta"));
+        let told = d.news(&s, &v, 1_000_000).unwrap().unwrap();
+        assert_eq!(told["assets"]["large_text"], "In Muza's room · +1 person");
+
+        // Four more friends join: +5 people.
+        for n in 2..=5 {
+            v.people.push(person(n, &format!("Friend{n}")));
+        }
+        let told = d.news(&s, &v, 1_000_000).unwrap().unwrap();
+        assert_eq!(told["assets"]["large_text"], "In Muza's room · +5 people");
+
+        // Host handover updates the host nickname.
+        v.people.remove(0);
+        let told = d.news(&s, &v, 1_000_000).unwrap().unwrap();
+        assert_eq!(told["assets"]["large_text"], "In Sinta's room · +4 people");
+
+        // Without cover art, the room falls back to `state` so it still appears.
+        let t = s.track.as_mut().unwrap();
+        (t.video_id, t.thumb) = ("id2".into(), String::new());
+        let told = d.news(&s, &v, 1_000_000).unwrap().unwrap();
+        assert_eq!(told["state"], "Tulus · In Sinta's room · +4 people");
+
+        // Leaving the room reverts back to album on line 3.
+        v.phase = Phase::Off;
+        let t = s.track.as_mut().unwrap();
+        (t.video_id, t.thumb) = ("id".into(), "https://lh3.googleusercontent.com/x=w60-h60".into());
+        let told = d.news(&s, &v, 1_000_000).unwrap().unwrap();
+        assert_eq!(told["state"], "Tulus");
+        assert_eq!(told["assets"]["large_text"], "Manusia");
     }
 
     #[test]

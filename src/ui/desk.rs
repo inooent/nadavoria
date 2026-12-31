@@ -53,7 +53,7 @@ impl Outside {
     /// Call once the window is made.
     pub(super) fn new(app: &Arc<App>) -> Outside {
         let s = app.settings.lock().unwrap();
-        let discord = s.discord.then(|| Discord::start(s.discord_names_app));
+        let discord = s.discord.then(|| Discord::start(s.discord_names_app, s.discord_room));
         drop(s);
         Outside {
             tray: Tray::new().inspect_err(|e| log::line(&format!("no tray: {e}"))).ok(),
@@ -130,14 +130,21 @@ impl Ui {
         on!(on_float, |ui| ui.float());
         on!(on_set_discord, |ui, on| {
             ui.change(|s| s.discord = on);
-            let names_app = ui.app.settings.lock().unwrap().discord_names_app;
-            ui.outside.discord.replace(on.then(|| Discord::start(names_app)));
+            let s = ui.app.settings.lock().unwrap().clone();
+            ui.outside.discord.replace(on.then(|| Discord::start(s.discord_names_app, s.discord_room)));
             ui.show_outside(&ui.app.player.snapshot());
         });
         on!(on_set_discord_names_app, |ui, on| {
             ui.change(|s| s.discord_names_app = on);
             if let Some(d) = &mut *ui.outside.discord.borrow_mut() {
                 d.names_app = on;
+            }
+            ui.show_outside(&ui.app.player.snapshot());
+        });
+        on!(on_set_discord_room, |ui, on| {
+            ui.change(|s| s.discord_room = on);
+            if let Some(d) = &mut *ui.outside.discord.borrow_mut() {
+                d.tells_room = on;
             }
             ui.show_outside(&ui.app.player.snapshot());
         });
@@ -492,7 +499,7 @@ impl Ui {
             m.show(s);
         }
         if let Some(d) = &mut *self.outside.discord.borrow_mut() {
-            d.show(s);
+            d.show(s, &self.app.room.view());
         }
     }
 }

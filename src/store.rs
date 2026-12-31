@@ -142,6 +142,10 @@ pub struct Settings {
     pub discord: bool,
     /// The short status on Discord names the app instead of the song.
     pub discord_names_app: bool,
+    /// Discord also tells that the user listens with friends, and with how many.
+    pub discord_room: bool,
+    /// The Discord profiles of the friends in the user's room may name the user.
+    pub room_named: bool,
     /// Japanese lyrics in Latin letters, too.
     pub romaji: bool,
     /// Ask GitHub for a newer version, when the app is opened and once a day.
@@ -194,6 +198,8 @@ impl Default for Settings {
             wifi_only: true,
             discord: false,
             discord_names_app: false,
+            discord_room: false,
+            room_named: false,
             romaji: false,
             look_for_updates: true,
             recap: true,
@@ -281,7 +287,15 @@ mod tests {
         let s: Settings = read_json(&p);
         assert_eq!((&*s.proxy, s.cache_limit_mb, s.close_to_tray), ("x", 2048, true));
         let s: Settings = read_json(&d.path().join("absent.json"));
-        assert!(s.close_to_tray && s.wifi_only && !s.discord && !s.discord_names_app && !s.romaji);
+        assert!(
+            s.close_to_tray
+                && s.wifi_only
+                && !s.discord
+                && !s.discord_names_app
+                && !s.romaji
+                && !s.discord_room
+                && !s.room_named
+        );
         assert!(!d.path().join("absent.json.bad").exists());
     }
 
