@@ -345,7 +345,7 @@ Nadavoria has no telemetry. It contacts:
   receives the title, artist, album, times, and the public addresses of the cover and the song's page, and shows them on
   your profile until you pause or quit. With **Show when you listen with friends** on, it also receives how many people are in
   your room, and the host's name if the host switched on **Show my name on Discord** in the room. It never receives the room's code.
-- **rooms.fireis.my.id**, only while you look for a room or are in one. This server connects the apps of a room. It sees
+- **rooms.nadavoria.cv**, only while you look for a room or are in one. This server connects the apps of a room. It sees
   the room's code, the internet addresses of those in it, and how much is sent and when. The names, songs and queue are
   encrypted between the apps, and it keeps no record of them. The host's app sends each song's title and video ID to the friends;
   every app then gets the audio itself. Whoever has a room's code can join it, so send it only to people you want there.

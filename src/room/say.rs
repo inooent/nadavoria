@@ -440,7 +440,7 @@ mod tests {
     #[test]
     fn codes_and_names_as_people_type_them() {
         for typed in
-            ["k7p 2mx", "K7P-2MX", "nadavoria://join/K7P2MX", " https://rooms.fireis.my.id/K7P-2MX#x ", "K7P2MX/"]
+            ["k7p 2mx", "K7P-2MX", "nadavoria://join/K7P2MX", " https://rooms.nadavoria.cv/K7P-2MX#x ", "K7P2MX/"]
         {
             assert_eq!(code(typed), "K7P2MX", "{typed}");
         }

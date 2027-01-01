@@ -288,7 +288,7 @@ mod tests {
 
     #[test]
     fn an_invite_leads_back_to_its_room() {
-        assert_eq!(invite("K7P2MX"), "https://rooms.fireis.my.id/K7P-2MX");
+        assert_eq!(invite("K7P2MX"), "https://rooms.nadavoria.cv/K7P-2MX");
         assert_eq!(say::code(&invite("K7P2MX")), "K7P2MX");
         assert_eq!(say::code(&format!("Listen with me on Nadavoria: {}", invite("K7P2MX"))), "K7P2MX");
         assert_eq!(say::code("nadavoria://join/K7P2MX"), "K7P2MX");

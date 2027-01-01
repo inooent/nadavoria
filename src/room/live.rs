@@ -25,9 +25,9 @@ use crate::{
 };
 
 /// Where rooms are. `NADAVORIA_ROOMS` names another place, to try things out; a phone gets it when it is built.
-const PIPE: &str = "wss://rooms.fireis.my.id/";
+const PIPE: &str = "wss://rooms.nadavoria.cv/";
 /// What an invite begins with; the code follows.
-pub const INVITE: &str = "https://rooms.fireis.my.id/";
+pub const INVITE: &str = "https://rooms.nadavoria.cv/";
 
 const LOOK: Duration = Duration::from_millis(20);
 /// The host tells its place again once friends would be this wrong about it, in seconds.
