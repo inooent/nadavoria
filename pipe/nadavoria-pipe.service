@@ -19,9 +19,20 @@ PrivateDevices=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
-RestrictAddressFamilies=AF_INET AF_INET6
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_INET
+# It only talks to nginx: whoever broke into it could not reach the internet from there.
+IPAddressDeny=any
+IPAddressAllow=localhost
 RestrictNamespaces=yes
 SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
 SystemCallArchitectures=native
 MemoryDenyWriteExecute=yes
 

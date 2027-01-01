@@ -49,7 +49,7 @@ struct Limits {
     message: usize,
     /// Messages a second, and how many may come at once.
     pace: (f64, f64),
-    /// From one address in a minute.
+    /// From one address in a minute, and how often it may bring back a room that the pipe does not know.
     wrong_codes: usize,
     hello: Duration,
     silent: Duration,
@@ -185,6 +185,11 @@ fn random(long: usize) -> String {
     s
 }
 
+/// What a message takes of the pace: the longest as much as four.
+fn cost(long: usize) -> f64 {
+    (long as f64 / f64::from(16 << 10)).max(1.0)
+}
+
 fn text(what: Value) -> Message {
     Message::text(what.to_string())
 }
@@ -204,7 +209,12 @@ fn sit(
         !w.is_empty()
     });
     let back = hello["token"].as_str();
+    // Each keeps its place for a while after everybody left.
+    let crowded = all.rooms.len() >= limits.people;
     if hello["open"] == true && back.is_none() {
+        if crowded {
+            return Err("full");
+        }
         let (code, token) = (all.new_code(), random(TOKEN));
         return Ok(all.open(code, token, me));
     }
@@ -216,6 +226,11 @@ fn sit(
     if let (None, Some(token)) = (id, back) {
         let fits = |s: &str, long| s.len() == long && s.bytes().all(|b| LETTERS.contains(&b));
         if fits(wanted, CODE) && fits(token, TOKEN) {
+            if crowded {
+                return Err("full");
+            }
+            // Else this would tell which codes are taken, as often as one likes.
+            all.wrong.entry(from).or_default().push(Instant::now());
             return Ok(all.open(wanted.into(), token.into(), me));
         }
     }
@@ -349,7 +364,11 @@ async fn browser(stream: &TcpStream) -> Option<String> {
 /// nginx says whose connection it is; it is the only one that can reach this port.
 fn real_address(request: &Request, socket: IpAddr) -> IpAddr {
     let told = request.headers().get("x-real-ip").and_then(|v| v.to_str().ok()?.parse().ok());
-    told.filter(|_| socket.is_loopback()).unwrap_or(socket)
+    match told.filter(|_| socket.is_loopback()).unwrap_or(socket) {
+        // One home has as many of these as it likes, all with the same first half.
+        IpAddr::V6(a) => IpAddr::V6((a.to_bits() >> 64 << 64).into()),
+        v4 => v4,
+    }
 }
 
 async fn talk(mut stream: TcpStream, from: SocketAddr, all: &Shared, limits: &Limits) -> Option<()> {
@@ -370,6 +389,10 @@ async fn talk(mut stream: TcpStream, from: SocketAddr, all: &Shared, limits: &Li
     #[allow(clippy::result_large_err)] // the library's own type
     let look = |request: &Request, response: Response| {
         address = real_address(request, address);
+        // Only browsers say where a page is from, and no page has a reason to be here.
+        if request.headers().contains_key("origin") {
+            return Err(Response::builder().status(403).body(None).expect("nothing is missing"));
+        }
         Ok(response)
     };
     let shaken = tokio_tungstenite::accept_hdr_async_with_config(stream, look, Some(config));
@@ -436,7 +459,9 @@ async fn converse(
                     Some(r) if r.host.0 == seat.number => r.friends.len().max(1) as f64,
                     _ => 1.0,
                 };
-                may = (may + counted.elapsed().as_secs_f64() * rate * each).min(burst * each) - 1.0;
+                let to_all = matches!(&m, Message::Binary(b) if b.starts_with(&[0, 0]));
+                let cost = cost(m.len()) * if to_all { each } else { 1.0 };
+                may = (may + counted.elapsed().as_secs_f64() * rate * each).min(burst * each) - cost;
                 counted = Instant::now();
                 if may < 0.0 {
                     return;
@@ -602,6 +627,73 @@ mod tests {
             assert_eq!(say(&url, json!({ "join": "000000" })).await.1, json!({ "no": "code" }));
         }
         assert_eq!(say(&url, json!({ "join": code })).await.1, json!({ "no": "wait" }));
+    }
+
+    #[tokio::test]
+    async fn codes_are_not_found_by_opening_them_again_either() {
+        let (url, _) = pipe(LIMITS).await;
+        let (_host, code) = open(&url).await;
+        let token = "0".repeat(TOKEN);
+        for n in 0..LIMITS.wrong_codes {
+            let free = format!("AAAA{n:02}");
+            assert_eq!(say(&url, json!({ "open": true, "code": free, "token": token })).await.1["code"], json!(free));
+        }
+        let taken = json!({ "open": true, "code": code, "token": token });
+        assert_eq!(say(&url, taken).await.1, json!({ "no": "wait" }));
+    }
+
+    #[tokio::test]
+    async fn rooms_that_are_left_empty_do_not_pile_up() {
+        let (url, all) = pipe(Limits { people: 3, ..LIMITS }).await;
+        for _ in 0..3 {
+            drop(open(&url).await);
+            while all.lock().unwrap().people > 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+        assert_eq!(say(&url, json!({ "open": true })).await.1, json!({ "no": "full" }));
+    }
+
+    #[tokio::test]
+    async fn a_web_page_cannot_use_its_visitors() {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let (url, _) = pipe(LIMITS).await;
+        let mut request = url.into_client_request().unwrap();
+        request.headers_mut().insert("origin", "https://evil.example".parse().unwrap());
+        assert!(connect_async(request).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn one_message_to_all_counts_for_each() {
+        let (url, _) = pipe(LIMITS).await;
+        let (mut host, code) = open(&url).await;
+        let (mut a, _) = say(&url, json!({ "join": code })).await;
+        let (_b, _) = say(&url, json!({ "join": code })).await;
+        // 20 at once, so 10 to both.
+        for _ in 0..30 {
+            let _ = host.send(Message::binary(b"\0\0x".to_vec())).await;
+        }
+        let mut heard = 0;
+        while let Ok(Some(Ok(m))) = timeout(Duration::from_millis(500), a.next()).await {
+            heard += usize::from(m.is_binary());
+        }
+        assert!((8..13).contains(&heard), "{heard}");
+    }
+
+    #[test]
+    fn long_messages_cost_more() {
+        assert_eq!([0, 100, 16 << 10, 64 << 10].map(cost), [1.0, 1.0, 1.0, 4.0]);
+    }
+
+    #[test]
+    fn a_whole_home_network_is_one_address() {
+        let of = |told: &str| {
+            let request = Request::builder().header("x-real-ip", told).body(()).unwrap();
+            real_address(&request, "127.0.0.1".parse().unwrap()).to_string()
+        };
+        assert_eq!(of("203.0.113.9"), "203.0.113.9");
+        assert_eq!(of("2001:db8:1:2:aaaa::1"), of("2001:db8:1:2:bbbb:1:2:3"));
+        assert_ne!(of("2001:db8:1:2::1"), of("2001:db8:1:3::1"));
     }
 
     #[tokio::test]

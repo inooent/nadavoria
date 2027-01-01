@@ -13,18 +13,9 @@ CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld cargo build --release --l
 ```
 
 Put the program in `/usr/local/bin/nadavoria-pipe`, `nadavoria-pipe.service` in `/etc/systemd/system/`, then
-`systemctl enable --now nadavoria-pipe`. It listens on `127.0.0.1:8770` only; nginx does the TLS in front of it:
+`systemctl enable --now nadavoria-pipe`. It listens on `127.0.0.1:8770` only; nginx does the TLS in front of it, with
+`nginx.conf`.
 
-```nginx
-location / {
-    proxy_pass http://127.0.0.1:8770;
-    proxy_http_version 1.1;
-    proxy_set_header Upgrade $http_upgrade;
-    proxy_set_header Connection "upgrade";
-    proxy_set_header X-Real-IP $remote_addr;
-    proxy_read_timeout 90s;
-    access_log off;
-}
-```
-
+That file also holds what one address may do, and how many people there can be at once: 250. For more, give nginx more
+`worker_connections` first (two for each person), or a full pipe takes the other sites of the server down with it.
 `X-Real-IP` is what limits wrong codes per address: without it everybody shares one limit.
