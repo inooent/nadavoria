@@ -415,6 +415,8 @@ words, and these rules of its own.
 - Pages keep 16px at the sides. The status bar and the gesture area stay free.
 - Four tabs, 64px high: Home, Search, Library, Settings. Above them the mini player, 64px, once something is in the
   player. The on-screen keyboard hides the tabs. On a wide screen tabs and cards of messages stop at 560px.
+- Home begins with a card that leads to "Listen with friends", also before anything plays. In a room it is tinted with
+  `accent` and says who is there.
 - On its side, the player puts the cover left of the controls, and the head of an album or playlist stands beside its
   buttons.
 

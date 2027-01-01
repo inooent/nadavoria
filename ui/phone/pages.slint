@@ -123,6 +123,46 @@ component SearchBar inherits VerticalLayout {
 }
 
 // Stands where a song will be.
+// The way to a room, also before anything plays. In a room it says who is there.
+component FriendsCard inherits Rectangle {
+    property <bool> on: Together.phase == 4;
+    property <string> title: root.on ? "Listening together" : "Listen with friends";
+    property <string> note: !root.on ? "Start or join a room"
+        : Together.lost ? "Reconnecting…" : Together.with != "" ? Together.with : "Your room is open";
+    height: 72px;
+    border-radius: min(20px, Theme.corner-radius * 1.4);
+    background: touch.pressed ? Theme.pressed : root.on ? Theme.accent.with-alpha(0.16) : Theme.surface;
+    animate background { duration: Theme.place; }
+    accessible-role: button;
+    accessible-label: root.title + ", " + root.note;
+    accessible-action-default => { Together.open = true; }
+    touch := TouchArea { clicked => { Together.open = true; } }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 14px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 44px;
+                height: 44px;
+                border-radius: min(22px, Theme.corner-radius);
+                background: root.on ? Theme.accent : Theme.accent.with-alpha(0.18);
+                animate background { duration: Theme.place; }
+                Glyph { sign: Sign.people; ink: root.on ? Theme.on-accent : Theme.accent; }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text { text: root.title; color: Theme.text; font-size: Theme.text-size; font-weight: 600; overflow: elide; accessible-role: none; }
+            Text { text: root.note; color: Theme.dim; font-size: Theme.small-size; overflow: elide; accessible-role: none; }
+        }
+        VerticalLayout { alignment: center; Glyph { sign: Sign.right; ink: Theme.dim; size: 20px; } }
+    }
+}
+
 component Ghost inherits Rectangle {
     in property <float> wide;
     height: Theme.row-height;
@@ -334,14 +374,6 @@ export component PagesView inherits Rectangle {
             width: root.room;
             height: flick.content-height;
 
-            if Page.nav == Nav.home: Round {
-                x: parent.width - self.width + 12px;
-                y: 12px;
-                sign: Sign.people;
-                ink: Together.phase == 4 ? Theme.accent : Theme.text;
-                label: "Listen with friends";
-                clicked => { Together.open = true; }
-            }
             titles := VerticalLayout {
                 x: 0;
                 y: 0;
@@ -372,6 +404,7 @@ export component PagesView inherits Rectangle {
                         clicked => { Backend.show(i); }
                     }
                 }
+                if Page.nav == Nav.home: VerticalLayout { padding-top: 10px; padding-bottom: 4px; FriendsCard { } }
                 if Page.nav == Nav.home && Recap.month != "": VerticalLayout { padding-top: 14px; padding-bottom: 4px; MonthCard { } }
                 if Phone.offline: HorizontalLayout {
                     spacing: 8px;

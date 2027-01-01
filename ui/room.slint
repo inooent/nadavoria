@@ -2,7 +2,7 @@
 import { Theme } from "theme.slint";
 import { Button, Cover, Edge, Field, Hint, Ring, Switch } from "controls.slint";
 import { Glyph, Sign } from "phone/icons.slint";
-import { Backend, Listener, Nav, Phone, Together } from "state.slint";
+import { Backend, Listener, Nav, Now, Phone, Together } from "state.slint";
 
 component Said inherits Text {
     color: Theme.dim;
@@ -501,7 +501,10 @@ export component RoomContent inherits VerticalLayout {
                 }
             }
         }
-        if Together.leads && Together.count <= 1: Said { text: "Send the invite. Friends appear here when they join."; }
+        if Together.leads && (Together.count <= 1 || !Now.any): Said {
+            text: (Together.count <= 1 ? "Send the invite. Friends appear here when they join." : "")
+                + (Now.any ? "" : (Together.count <= 1 ? " " : "") + "Play any song, and everyone hears it.");
+        }
         if Together.leads: Switch {
             min-height: root.tall;
             text: "Friends can skip and seek";
