@@ -9,6 +9,8 @@
 
 One 20 MB program with no background service and no open port.
 
+**See what it does on the website: [nadavoria.cv](https://nadavoria.cv/)**
+
 <a href="https://github.com/stakova/nadavoria/releases/latest/download/nadavoria-setup.exe"><img src="docs/buttons/installer.svg" alt="Download the installer for Windows" width="280"></a>
 &nbsp;
 <a href="https://github.com/stakova/nadavoria/releases/latest/download/nadavoria.exe"><img src="docs/buttons/portable.svg" alt="Download the portable version for Windows" width="280"></a>
